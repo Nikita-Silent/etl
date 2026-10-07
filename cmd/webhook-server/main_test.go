@@ -73,7 +73,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "api", "openapi.yaml")); err == nil {
 			return dir
 		}
@@ -142,7 +142,7 @@ func TestWebhookHandler_Queued(t *testing.T) {
 		t.Fatalf("expected 202, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestQueueStatusHandler_OK(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestQueueStatusHandler_ShuttingDownFlag(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestStopDrainsLoadQueue(t *testing.T) {
 	queue := s.queueManager.GetOrCreateQueue(OperationTypeLoad)
 	queue.workerStarted = false
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := s.enqueue(&QueueItem{
 			RequestID:     "req-stop-" + time.Now().Format("150405.000000000"),
 			Date:          "2024-12-01",

@@ -1,5 +1,4 @@
 //go:build integration
-// +build integration
 
 package integration
 
@@ -37,13 +36,13 @@ func TestLoaderWithDatabase(t *testing.T) {
 	}
 
 	// Test GetTransactionCount with empty data
-	count := loader.GetTransactionCount(map[string]interface{}{})
+	count := loader.GetTransactionCount(map[string]any{})
 	if count != 0 {
 		t.Errorf("Expected 0 transactions, got %d", count)
 	}
 
 	// Test GetTransactionDetails with empty data
-	details := loader.GetTransactionDetails(map[string]interface{}{})
+	details := loader.GetTransactionDetails(map[string]any{})
 	if len(details) != 0 {
 		t.Errorf("Expected 0 details, got %d", len(details))
 	}
@@ -69,7 +68,7 @@ func TestLoaderPrintStatistics(t *testing.T) {
 	loader := repository.NewLoader(pool)
 	ctx := context.Background()
 
-	transactions := map[string]interface{}{
+	transactions := map[string]any{
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{
 			{TransactionIDUnique: 1, SourceFolder: "test"},
 		},

@@ -176,7 +176,7 @@ func TestWithContext(t *testing.T) {
 
 func TestWithContextMap(t *testing.T) {
 	err := New(ErrCodeParseInvalid, "parse failed")
-	ctx := map[string]interface{}{
+	ctx := map[string]any{
 		"line":   42,
 		"column": 10,
 		"file":   "data.txt",
@@ -442,7 +442,7 @@ func TestNilContextHandling(t *testing.T) {
 		Message: "test2",
 		Context: nil,
 	}
-	err2.WithContextMap(map[string]interface{}{"foo": "bar"})
+	err2.WithContextMap(map[string]any{"foo": "bar"})
 	if err2.Context == nil {
 		t.Error("WithContextMap should initialize nil context")
 	}

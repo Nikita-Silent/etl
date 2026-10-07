@@ -132,7 +132,7 @@ func TestFillTxStructNilSchema(t *testing.T) {
 func TestFillTxStructErrors(t *testing.T) {
 	tests := []struct {
 		name    string
-		dst     interface{}
+		dst     any
 		schema  []models.TxColumnSpec
 		fields  []string
 		wantSub string

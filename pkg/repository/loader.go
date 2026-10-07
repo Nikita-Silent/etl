@@ -27,9 +27,9 @@ const (
 
 type loaderDB interface {
 	BeginTx(ctx context.Context) (pgx.Tx, error)
-	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row
-	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error
 }
 
 type retryPolicy struct {
@@ -73,8 +73,7 @@ func isRetryableError(err error) bool {
 		return false
 	}
 
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		// PostgreSQL error codes for retryable errors:
 		// 40001 - serialization_failure
 		// 40P01 - deadlock_detected
@@ -88,15 +87,15 @@ func isRetryableError(err error) bool {
 
 // LoadFileData loads all transaction data from a file into the database
 // Implements retry logic with exponential backoff for deadlock errors
-func (l *Loader) LoadFileData(ctx context.Context, transactions map[string]interface{}) error {
+func (l *Loader) LoadFileData(ctx context.Context, transactions map[string]any) error {
 	return l.loadFileData(ctx, nil, nil, transactions)
 }
 
-func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error {
+func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
 	return l.loadFileData(ctx, fileState, staleManifest, transactions)
 }
 
-func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error {
+func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
 	// Log all transaction types found
 	slog.DebugContext(ctx, "Transaction types found", "event", "transaction_type_scan")
 	for tableName, data := range transactions {
@@ -176,10 +175,7 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 		}
 
 		// Calculate exponential backoff: initialBackoff * 2^attempt, capped at maxBackoff
-		backoff := l.policy.retryBackoff(attempt)
-		if backoff > l.policy.maxBackoff {
-			backoff = l.policy.maxBackoff
-		}
+		backoff := min(l.policy.retryBackoff(attempt), l.policy.maxBackoff)
 
 		slog.WarnContext(ctx, "Retryable error detected, retrying",
 			"attempt", attempt+1,
@@ -258,7 +254,7 @@ func (l *Loader) upsertFileLoadState(ctx context.Context, tx pgx.Tx, fileState *
 }
 
 // loadTransactionType loads a specific transaction type
-func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 	if _, ok := models.TxSchemas[tableName]; !ok {
 		return fmt.Errorf("unknown transaction type: %s", tableName)
 	}
@@ -266,7 +262,7 @@ func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName s
 }
 
 // GetTransactionCount returns the total number of transactions
-func (l *Loader) GetTransactionCount(transactions map[string]interface{}) int {
+func (l *Loader) GetTransactionCount(transactions map[string]any) int {
 	total := 0
 	for _, data := range transactions {
 		if count := sliceLen(data); count > 0 {
@@ -277,13 +273,13 @@ func (l *Loader) GetTransactionCount(transactions map[string]interface{}) int {
 }
 
 // GetTransactionDetails returns detailed statistics by transaction type
-func (l *Loader) GetTransactionDetails(transactions map[string]interface{}) []map[string]interface{} {
-	details := make([]map[string]interface{}, 0)
+func (l *Loader) GetTransactionDetails(transactions map[string]any) []map[string]any {
+	details := make([]map[string]any, 0)
 	for _, tableName := range orderedTransactionTables(transactions) {
 		data := transactions[tableName]
 		count := sliceLen(data)
 		if count > 0 {
-			details = append(details, map[string]interface{}{
+			details = append(details, map[string]any{
 				"table_name": tableName,
 				"count":      count,
 			})
@@ -293,7 +289,7 @@ func (l *Loader) GetTransactionDetails(transactions map[string]interface{}) []ma
 }
 
 // PrintStatistics prints loading statistics using structured logging
-func (l *Loader) PrintStatistics(ctx context.Context, transactions map[string]interface{}, startTime time.Time) {
+func (l *Loader) PrintStatistics(ctx context.Context, transactions map[string]any, startTime time.Time) {
 	duration := time.Since(startTime)
 	totalCount := l.GetTransactionCount(transactions)
 
@@ -314,7 +310,7 @@ func (l *Loader) PrintStatistics(ctx context.Context, transactions map[string]in
 		}
 	}
 }
-func sliceLen(data interface{}) int {
+func sliceLen(data any) int {
 	if data == nil {
 		return 0
 	}
@@ -325,7 +321,7 @@ func sliceLen(data interface{}) int {
 	return rv.Len()
 }
 
-func orderedTransactionTables(transactions map[string]interface{}) []string {
+func orderedTransactionTables(transactions map[string]any) []string {
 	tables := make([]string, 0, len(transactions))
 	for tableName, data := range transactions {
 		if sliceLen(data) == 0 {
@@ -384,13 +380,13 @@ func schemaColumns(schema []models.TxColumnSpec) string {
 	return strings.Join(columns, ", ")
 }
 
-func scanTxRowInto(dst interface{}, schema []models.TxColumnSpec, values []interface{}) error {
+func scanTxRowInto(dst any, schema []models.TxColumnSpec, values []any) error {
 	if len(values) < len(schema) {
 		return fmt.Errorf("not enough values for tx row: got %d want %d", len(values), len(schema))
 	}
 
 	rv := reflect.ValueOf(dst)
-	if rv.Kind() != reflect.Ptr || rv.Elem().Kind() != reflect.Struct {
+	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("destination must be pointer to struct")
 	}
 	structVal := rv.Elem()
@@ -460,7 +456,7 @@ func scanTxRowInto(dst interface{}, schema []models.TxColumnSpec, values []inter
 	return nil
 }
 
-func buildExportRow(schema []models.TxColumnSpec, values []interface{}) (ExportRow, error) {
+func buildExportRow(schema []models.TxColumnSpec, values []any) (ExportRow, error) {
 	if len(values) < len(schema) {
 		return ExportRow{}, fmt.Errorf("not enough values for export row: got %d want %d", len(values), len(schema))
 	}
@@ -505,7 +501,7 @@ func buildExportRow(schema []models.TxColumnSpec, values []interface{}) (ExportR
 	return row, nil
 }
 
-func formatTxValue(kind models.TxColumnKind, val interface{}) string {
+func formatTxValue(kind models.TxColumnKind, val any) string {
 	if val == nil {
 		return ""
 	}
@@ -544,7 +540,7 @@ func formatTxValue(kind models.TxColumnKind, val interface{}) string {
 	}
 }
 
-func toInt64(val interface{}) (int64, bool) {
+func toInt64(val any) (int64, bool) {
 	switch v := val.(type) {
 	case int64:
 		return v, true
@@ -561,7 +557,7 @@ func toInt64(val interface{}) (int64, bool) {
 	}
 }
 
-func toFloat64(val interface{}) (float64, bool) {
+func toFloat64(val any) (float64, bool) {
 	switch v := val.(type) {
 	case float64:
 		return v, true
@@ -576,7 +572,7 @@ func toFloat64(val interface{}) (float64, bool) {
 	}
 }
 
-func toTime(val interface{}) (time.Time, bool) {
+func toTime(val any) (time.Time, bool) {
 	if val == nil {
 		return time.Time{}, false
 	}
@@ -659,16 +655,16 @@ func (l *Loader) GetAvailableCashRegisters(ctx context.Context) ([]int64, error)
 func (l *Loader) GetTransactionRegistrationsBySourceFolderAndDate(ctx context.Context, sourceFolder string, date string) ([]models.TxItemRegistration1_11, error) {
 	// Build WHERE clause based on source_folder format
 	var whereClause string
-	var args []interface{}
+	var args []any
 
 	if strings.Contains(sourceFolder, "/") {
 		// Exact match: "P13/P13" or "N22/N22_Inter"
 		whereClause = "source_folder = $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder, date}
+		args = []any{sourceFolder, date}
 	} else {
 		// Prefix match: "P13" matches "P13/P13", "P13/OtherFolder", etc.
 		whereClause = "source_folder LIKE $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder + "/%", date}
+		args = []any{sourceFolder + "/%", date}
 	}
 
 	schema := models.TxSchemas["tx_item_registration_1_11"]
@@ -757,12 +753,12 @@ func (l *Loader) GetAllTransactionsBySourceFolderAndDate(ctx context.Context, so
 
 	// Build WHERE condition and args based on source_folder format
 	var whereCondition string
-	var args []interface{}
+	var args []any
 
 	if strings.Contains(sourceFolder, "/") {
 		// Exact match: "P13/P13" or "N22/N22_Inter"
 		whereCondition = "source_folder = $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder, date}
+		args = []any{sourceFolder, date}
 		slog.DebugContext(ctx, "Using exact match for source_folder",
 			"where_condition", whereCondition,
 			"args", args,
@@ -770,7 +766,7 @@ func (l *Loader) GetAllTransactionsBySourceFolderAndDate(ctx context.Context, so
 	} else {
 		// Prefix match: "P13" matches "P13/P13", "P13/OtherFolder", etc.
 		whereCondition = "source_folder LIKE $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder + "/%", date}
+		args = []any{sourceFolder + "/%", date}
 		slog.DebugContext(ctx, "Using prefix match for source_folder",
 			"where_condition", whereCondition,
 			"args", args,

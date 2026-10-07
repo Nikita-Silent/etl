@@ -15,7 +15,7 @@ import (
 const maxScannerTokenSize = 4 * 1024 * 1024
 
 // ParseFile parses a Frontol file and returns all transaction data grouped by type
-func ParseFile(filePath string, sourceFolder string) (map[string]interface{}, *models.FileHeader, error) {
+func ParseFile(filePath string, sourceFolder string) (map[string]any, *models.FileHeader, error) {
 	// #nosec G304 -- filePath comes from configured input directories.
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -38,7 +38,7 @@ func ParseFile(filePath string, sourceFolder string) (map[string]interface{}, *m
 	scanner := newScanner(file)
 
 	// Skip first 3 lines (header)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if !scanner.Scan() {
 			return nil, nil, fmt.Errorf("file has insufficient lines")
 		}
@@ -84,7 +84,7 @@ func parseFileHeader(file *os.File) (*models.FileHeader, error) {
 }
 
 // parseTransactions parses all transaction lines in the file
-func parseTransactions(scanner *bufio.Scanner, sourceFolder string) (map[string]interface{}, error) {
+func parseTransactions(scanner *bufio.Scanner, sourceFolder string) (map[string]any, error) {
 
 	// Initialize transaction collections (tx_* tables)
 	txItemRegistrations := []models.TxItemRegistration1_11{}
@@ -370,7 +370,7 @@ func parseTransactions(scanner *bufio.Scanner, sourceFolder string) (map[string]
 	}
 
 	// Return grouped transactions (tx_* tables)
-	result := make(map[string]interface{})
+	result := make(map[string]any)
 	if len(txItemRegistrations) > 0 {
 		result["tx_item_registration_1_11"] = txItemRegistrations
 	}
@@ -537,7 +537,7 @@ func newScanner(r io.Reader) *bufio.Scanner {
 }
 
 // parseTransactionLine parses a single transaction line
-func parseTransactionLine(line string, sourceFolder string) (interface{}, error) {
+func parseTransactionLine(line string, sourceFolder string) (any, error) {
 	fields := strings.Split(line, ";")
 	if len(fields) < 4 {
 		return nil, fmt.Errorf("insufficient fields in line")

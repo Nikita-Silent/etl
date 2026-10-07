@@ -8,7 +8,7 @@ import (
 
 // Validator представляет интерфейс для валидаторов
 type Validator interface {
-	Validate(v interface{}) error
+	Validate(v any) error
 }
 
 // CompositeValidator объединяет несколько валидаторов
@@ -24,7 +24,7 @@ func NewComposite(validators ...Validator) *CompositeValidator {
 }
 
 // Validate выполняет все валидаторы по очереди
-func (cv *CompositeValidator) Validate(v interface{}) error {
+func (cv *CompositeValidator) Validate(v any) error {
 	for _, validator := range cv.validators {
 		if err := validator.Validate(v); err != nil {
 			return err
@@ -44,7 +44,7 @@ func Required(fieldName string) *RequiredValidator {
 }
 
 // Validate проверяет, что значение не пустое
-func (rv *RequiredValidator) Validate(v interface{}) error {
+func (rv *RequiredValidator) Validate(v any) error {
 	if v == nil {
 		return fmt.Errorf("%s is required", rv.fieldName)
 	}
@@ -81,7 +81,7 @@ func DateFormat(fieldName, format string) *DateFormatValidator {
 }
 
 // Validate проверяет, что строка соответствует формату даты
-func (dfv *DateFormatValidator) Validate(v interface{}) error {
+func (dfv *DateFormatValidator) Validate(v any) error {
 	date, ok := v.(string)
 	if !ok {
 		return fmt.Errorf("%s must be a string", dfv.fieldName)
@@ -116,7 +116,7 @@ func NotInFuture(fieldName, format string) *NotInFutureValidator {
 }
 
 // Validate проверяет, что дата не в будущем
-func (nfv *NotInFutureValidator) Validate(v interface{}) error {
+func (nfv *NotInFutureValidator) Validate(v any) error {
 	date, ok := v.(string)
 	if !ok {
 		return fmt.Errorf("%s must be a string", nfv.fieldName)
@@ -151,7 +151,7 @@ func KassaCode(fieldName string) *KassaCodeValidator {
 }
 
 // Validate проверяет формат кода кассы (например, "P13" или "P13/P13")
-func (kcv *KassaCodeValidator) Validate(v interface{}) error {
+func (kcv *KassaCodeValidator) Validate(v any) error {
 	code, ok := v.(string)
 	if !ok {
 		return fmt.Errorf("%s must be a string", kcv.fieldName)

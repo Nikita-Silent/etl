@@ -36,7 +36,7 @@ func convertToUTF8(s string) string {
 
 // safeValue returns a safe value for database insertion, converting empty strings to nil
 // Also converts string values from Windows-1251 to UTF-8
-func safeValue(value interface{}) interface{} {
+func safeValue(value any) any {
 	switch v := value.(type) {
 	case string:
 		if v == "" {
@@ -65,7 +65,7 @@ func safeValue(value interface{}) interface{} {
 }
 
 // safeValueAllowZero behaves like safeValue, but preserves numeric zero values.
-func safeValueAllowZero(value interface{}) interface{} {
+func safeValueAllowZero(value any) any {
 	switch v := value.(type) {
 	case string:
 		if v == "" {
@@ -139,23 +139,23 @@ func (p *Pool) BeginTx(ctx context.Context) (pgx.Tx, error) {
 }
 
 // Query executes a query and returns rows
-func (p *Pool) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return p.Pool.Query(ctx, sql, args...)
 }
 
 // QueryRow executes a query and returns a single row
-func (p *Pool) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return p.Pool.QueryRow(ctx, sql, args...)
 }
 
 // Exec executes a query without returning rows.
-func (p *Pool) Exec(ctx context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
+func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return p.Pool.Exec(ctx, sql, args...)
 }
 
 // convertRowValues converts all string values in a row from Windows-1251 to UTF-8
-func convertRowValues(row []interface{}) []interface{} {
-	converted := make([]interface{}, len(row))
+func convertRowValues(row []any) []any {
+	converted := make([]any, len(row))
 	for i, val := range row {
 		if str, ok := val.(string); ok {
 			converted[i] = convertToUTF8(str)
@@ -168,7 +168,7 @@ func convertRowValues(row []interface{}) []interface{} {
 
 // LoadData loads data into the database using INSERT ... ON CONFLICT
 // Uses transaction for atomicity - all operations in a transaction are committed or rolled back together
-func (p *Pool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]interface{}) error {
+func (p *Pool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]any) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -216,7 +216,7 @@ func (p *Pool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, column
 	br := tx.SendBatch(ctx, batch)
 
 	// Check for errors in batch execution
-	for i := 0; i < len(rows); i++ {
+	for i := range rows {
 		_, err := br.Exec()
 		if err != nil {
 			if closeErr := br.Close(); closeErr != nil {
@@ -238,7 +238,7 @@ func (p *Pool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, column
 }
 
 // LoadTxTable loads data into a tx_* table using schema-based mapping.
-func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 	if data == nil {
 		return nil
 	}
@@ -260,7 +260,7 @@ func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, dat
 		columns = append(columns, spec.Name)
 	}
 
-	rows := make([][]interface{}, rv.Len())
+	rows := make([][]any, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
 		row, err := buildTxRow(schema, rv.Index(i).Interface())
 		if err != nil {
@@ -272,7 +272,7 @@ func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, dat
 	return p.LoadData(ctx, tx, tableName, columns, rows)
 }
 
-func buildTxRow(schema []models.TxColumnSpec, value interface{}) ([]interface{}, error) {
+func buildTxRow(schema []models.TxColumnSpec, value any) ([]any, error) {
 	rv := reflect.ValueOf(value)
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
@@ -281,7 +281,7 @@ func buildTxRow(schema []models.TxColumnSpec, value interface{}) ([]interface{},
 		return nil, fmt.Errorf("row value is not struct: %T", value)
 	}
 
-	row := make([]interface{}, 0, len(schema))
+	row := make([]any, 0, len(schema))
 	for _, spec := range schema {
 		fieldName := models.ColumnToFieldName(spec.Name)
 		field := rv.FieldByName(fieldName)
@@ -289,7 +289,7 @@ func buildTxRow(schema []models.TxColumnSpec, value interface{}) ([]interface{},
 			return nil, fmt.Errorf("missing field %s on %s", fieldName, rv.Type().Name())
 		}
 
-		var val interface{}
+		var val any
 		switch spec.Kind {
 		case models.TxColumnString:
 			val = field.String()
@@ -298,7 +298,7 @@ func buildTxRow(schema []models.TxColumnSpec, value interface{}) ([]interface{},
 		case models.TxColumnFloat64:
 			val = field.Float()
 		case models.TxColumnDate, models.TxColumnTime:
-			if field.Type() != reflect.TypeOf(time.Time{}) {
+			if field.Type() != reflect.TypeFor[time.Time]() {
 				return nil, fmt.Errorf("field %s is not time.Time", fieldName)
 			}
 			parsed, ok := field.Interface().(time.Time)

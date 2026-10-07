@@ -54,7 +54,7 @@ func TestE2E_ParseResponseFile(t *testing.T) {
 	}
 }
 
-func transactionCount(transactions map[string]interface{}) int {
+func transactionCount(transactions map[string]any) int {
 	total := 0
 	for _, items := range transactions {
 		total += sliceCount(items)
@@ -62,7 +62,7 @@ func transactionCount(transactions map[string]interface{}) int {
 	return total
 }
 
-func sliceCount(items interface{}) int {
+func sliceCount(items any) int {
 	if items == nil {
 		return 0
 	}
@@ -82,7 +82,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "data", "response.txt")); err == nil {
 			return dir
 		}

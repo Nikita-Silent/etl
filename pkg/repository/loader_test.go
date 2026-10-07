@@ -48,7 +48,7 @@ func (f *fakeTx) Conn() *pgx.Conn                                               
 
 type loaderDBMock struct {
 	beginTxFunc     func(ctx context.Context) (pgx.Tx, error)
-	loadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error
+	loadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, data any) error
 }
 
 func (m *loaderDBMock) BeginTx(ctx context.Context) (pgx.Tx, error) {
@@ -57,13 +57,13 @@ func (m *loaderDBMock) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	}
 	return &fakeTx{}, nil
 }
-func (m *loaderDBMock) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+func (m *loaderDBMock) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return nil, nil
 }
-func (m *loaderDBMock) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+func (m *loaderDBMock) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return nil
 }
-func (m *loaderDBMock) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+func (m *loaderDBMock) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 	if m.loadTxTableFunc != nil {
 		return m.loadTxTableFunc(ctx, tx, tableName, data)
 	}
@@ -145,24 +145,24 @@ func TestGetTransactionCount(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		transactions map[string]interface{}
+		transactions map[string]any
 		expected     int
 	}{
 		{
 			name:         "empty transactions",
-			transactions: map[string]interface{}{},
+			transactions: map[string]any{},
 			expected:     0,
 		},
 		{
 			name: "single transaction type",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}, {TransactionIDUnique: 2}},
 			},
 			expected: 2,
 		},
 		{
 			name: "multiple transaction types",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
 				"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}, {TransactionIDUnique: 11}},
 				"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
@@ -171,7 +171,7 @@ func TestGetTransactionCount(t *testing.T) {
 		},
 		{
 			name: "unknown type (counted as slice)",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"unknown_type": []string{"test"},
 			},
 			expected: 1,
@@ -194,19 +194,19 @@ func TestGetTransactionDetails(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		transactions map[string]interface{}
+		transactions map[string]any
 		expectedLen  int
 		expectedSum  int
 	}{
 		{
 			name:         "empty transactions",
-			transactions: map[string]interface{}{},
+			transactions: map[string]any{},
 			expectedLen:  0,
 			expectedSum:  0,
 		},
 		{
 			name: "single transaction type",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}, {TransactionIDUnique: 2}},
 			},
 			expectedLen: 1,
@@ -214,7 +214,7 @@ func TestGetTransactionDetails(t *testing.T) {
 		},
 		{
 			name: "multiple transaction types",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
 				"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 10}, {TransactionIDUnique: 11}},
 				"tx_document_open_42":       []models.TxDocumentOpen42{{TransactionIDUnique: 20}},
@@ -224,7 +224,7 @@ func TestGetTransactionDetails(t *testing.T) {
 		},
 		{
 			name: "empty transaction type (ignored)",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
 			},
 			expectedLen: 0,
@@ -254,7 +254,7 @@ func TestGetTransactionDetails(t *testing.T) {
 
 func TestGetTransactionDetailsSortedByTableName(t *testing.T) {
 	loader := &Loader{db: nil}
-	transactions := map[string]interface{}{
+	transactions := map[string]any{
 		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
 		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
@@ -280,26 +280,26 @@ func TestGetTransactionCountEdgeCases(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		transactions map[string]interface{}
+		transactions map[string]any
 		expected     int
 	}{
 		{
 			name: "empty slice",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
 			},
 			expected: 0,
 		},
 		{
 			name: "nil slice",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11(nil),
 			},
 			expected: 0,
 		},
 		{
 			name: "large slice",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": make([]models.TxItemRegistration1_11, 10000),
 			},
 			expected: 10000,
@@ -319,7 +319,7 @@ func TestGetTransactionCountEdgeCases(t *testing.T) {
 func TestToInt64(t *testing.T) {
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   int64
 		wantOK bool
 	}{
@@ -347,7 +347,7 @@ func TestToInt64(t *testing.T) {
 func TestToFloat64(t *testing.T) {
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   float64
 		wantOK bool
 	}{
@@ -376,7 +376,7 @@ func TestToTime(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   time.Time
 		wantOK bool
 	}{
@@ -408,7 +408,7 @@ func TestFormatTxValue(t *testing.T) {
 	tests := []struct {
 		name string
 		kind models.TxColumnKind
-		val  interface{}
+		val  any
 		want string
 	}{
 		{name: "nil_value", kind: models.TxColumnString, val: nil, want: ""},
@@ -442,7 +442,7 @@ func TestSliceLen(t *testing.T) {
 
 	tests := []struct {
 		name string
-		val  interface{}
+		val  any
 		want int
 	}{
 		{name: "nil_interface", val: nil, want: 0},
@@ -462,7 +462,7 @@ func TestSliceLen(t *testing.T) {
 }
 
 func TestOrderedTransactionTables(t *testing.T) {
-	transactions := map[string]interface{}{
+	transactions := map[string]any{
 		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
 		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
@@ -501,14 +501,14 @@ func TestLoadFileDataLoadsTablesInDeterministicOrder(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return tx, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 			order = append(order, tableName)
 			return nil
 		},
 	})
 	loader.policy = retryPolicy{maxRetries: 1, initialBackoff: 0, maxBackoff: 0}
 
-	transactions := map[string]interface{}{
+	transactions := map[string]any{
 		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
 		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
@@ -534,7 +534,7 @@ func TestLoadFileDataRetriesRetryableErrors(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return &fakeTx{}, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 			attempts++
 			if attempts == 1 {
 				return &pgconn.PgError{Code: "40001"}
@@ -544,7 +544,7 @@ func TestLoadFileDataRetriesRetryableErrors(t *testing.T) {
 	})
 	loader.policy = retryPolicy{maxRetries: 2, initialBackoff: 0, maxBackoff: 0}
 
-	err := loader.LoadFileData(context.Background(), map[string]interface{}{
+	err := loader.LoadFileData(context.Background(), map[string]any{
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
 	})
 	if err != nil {
@@ -561,14 +561,14 @@ func TestLoadFileDataStopsOnNonRetryableErrors(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return &fakeTx{}, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 			attempts++
 			return errors.New("constraint violation")
 		},
 	})
 	loader.policy = retryPolicy{maxRetries: 3, initialBackoff: 0, maxBackoff: 0}
 
-	err := loader.LoadFileData(context.Background(), map[string]interface{}{
+	err := loader.LoadFileData(context.Background(), map[string]any{
 		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
 	})
 	if err == nil {
@@ -586,7 +586,7 @@ func TestLoadFileDataWithReconcileDeletesStaleRowsDeterministically(t *testing.T
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return tx, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 			loadOrder = append(loadOrder, tableName)
 			return nil
 		},
@@ -598,7 +598,7 @@ func TestLoadFileDataWithReconcileDeletesStaleRowsDeterministically(t *testing.T
 		"tx_bonus_accrual_9":        {20},
 		"tx_item_registration_1_11": {},
 	}
-	transactions := map[string]interface{}{
+	transactions := map[string]any{
 		"tx_special_price_3": []models.TxSpecialPrice3{{TransactionIDUnique: 11}},
 		"tx_bonus_accrual_9": []models.TxBonusAccrual9{{TransactionIDUnique: 21}},
 	}
@@ -629,19 +629,19 @@ func TestGetTransactionDetailsEdgeCases(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		transactions map[string]interface{}
+		transactions map[string]any
 		expectedLen  int
 	}{
 		{
 			name: "empty slice",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
 			},
 			expectedLen: 0,
 		},
 		{
 			name: "single type with data",
-			transactions: map[string]interface{}{
+			transactions: map[string]any{
 				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
 			},
 			expectedLen: 1,

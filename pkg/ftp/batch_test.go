@@ -289,7 +289,7 @@ func TestBatchOperationsPerformance(t *testing.T) {
 	const fileCount = 10000
 	files := make([]*ftp.Entry, fileCount*2) // Half regular, half .processed
 
-	for i := 0; i < fileCount; i++ {
+	for i := range fileCount {
 		files[i*2] = &ftp.Entry{
 			Name: "file" + string(rune(i)) + ".txt",
 			Type: ftp.EntryTypeFile,

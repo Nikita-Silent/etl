@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"reflect"
 	"sort"
@@ -20,11 +21,11 @@ import (
 )
 
 type fileLoader interface {
-	GetTransactionCount(transactions map[string]interface{}) int
-	LoadFileData(ctx context.Context, transactions map[string]interface{}) error
-	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error
+	GetTransactionCount(transactions map[string]any) int
+	LoadFileData(ctx context.Context, transactions map[string]any) error
+	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
-	GetTransactionDetails(transactions map[string]interface{}) []map[string]interface{}
+	GetTransactionDetails(transactions map[string]any) []map[string]any
 }
 
 type PipelineStatus string
@@ -282,7 +283,7 @@ type fileTask struct {
 
 type fileProcessOutcome struct {
 	LoadedTransactions int
-	TransactionDetails []map[string]interface{}
+	TransactionDetails []map[string]any
 	Recovered          bool
 }
 
@@ -307,8 +308,7 @@ func newStagedFileError(stage string, err error) error {
 }
 
 func stageForFileError(err error) string {
-	var staged *stagedFileError
-	if errors.As(err, &staged) {
+	if staged, ok := errors.AsType[*stagedFileError](err); ok {
 		return staged.stage
 	}
 	return "file_process_error"
@@ -353,10 +353,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 	)
 
 	for _, folder := range folders {
-		folder := folder
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			folderStats := processFolderLoad(ctx, ftpClient, loader, cfg, date, folder, logger)
 
 			statsMutex.Lock()
@@ -385,7 +382,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 			for tableName, count := range folderStats.TransactionDetails {
 				transactionDetailsMap[tableName] += count
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -781,7 +778,7 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	return outcome, nil
 }
 
-func buildTransactionManifest(transactions map[string]interface{}) (map[string][]int64, error) {
+func buildTransactionManifest(transactions map[string]any) (map[string][]int64, error) {
 	manifest := make(map[string][]int64)
 	for tableName, data := range transactions {
 		rv := reflect.ValueOf(data)
@@ -889,9 +886,7 @@ func (c *issueCollector) CloneBreakdown() map[string]int {
 		return nil
 	}
 	cloned := make(map[string]int, len(c.breakdown))
-	for stage, count := range c.breakdown {
-		cloned[stage] = count
-	}
+	maps.Copy(cloned, c.breakdown)
 	return cloned
 }
 

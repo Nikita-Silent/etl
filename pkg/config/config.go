@@ -371,8 +371,8 @@ func parseKassaStructure(kassaStr string) (map[string][]string, error) {
 	structure := make(map[string][]string)
 
 	// Split by semicolon to get kassa groups
-	kassaGroups := strings.Split(kassaStr, ";")
-	for _, group := range kassaGroups {
+	kassaGroups := strings.SplitSeq(kassaStr, ";")
+	for group := range kassaGroups {
 		group = strings.TrimSpace(group)
 		if group == "" {
 			continue

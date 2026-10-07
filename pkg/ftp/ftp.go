@@ -658,7 +658,7 @@ func (c *Client) EnsureKassaFoldersExist() error {
 // RetryOperation retries an operation with exponential backoff
 func RetryOperation(operation func() error, maxRetries int, delay time.Duration) error {
 	var lastErr error
-	for i := 0; i < maxRetries; i++ {
+	for i := range maxRetries {
 		if err := operation(); err != nil {
 			lastErr = err
 			if i < maxRetries-1 {

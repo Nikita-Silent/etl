@@ -140,9 +140,7 @@ func (rqm *RequestQueueManager) StartWorkerForOperation(operationType OperationT
 	queue.workerStarted = true
 	rqm.mu.Unlock()
 
-	server.workerWg.Add(1)
-	go func() {
-		defer server.workerWg.Done()
+	server.workerWg.Go(func() {
 
 		server.logger.Info("Operation queue worker started",
 			"operation_type", operationType,
@@ -165,7 +163,7 @@ func (rqm *RequestQueueManager) StartWorkerForOperation(operationType OperationT
 			"operation_type", operationType,
 			"event", "operation_queue_worker_stopped",
 		)
-	}()
+	})
 }
 
 func (rqm *RequestQueueManager) GetQueueSize(operationType OperationType) int {

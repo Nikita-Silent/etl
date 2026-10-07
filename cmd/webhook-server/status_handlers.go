@@ -20,11 +20,11 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	startTime := time.Now()
-	checks := make(map[string]interface{})
+	checks := make(map[string]any)
 	overallStatus := "healthy"
 
 	dbStatus, dbLatency := s.checkDatabase(ctx)
-	checks["database"] = map[string]interface{}{
+	checks["database"] = map[string]any{
 		"status":     dbStatus,
 		"latency_ms": dbLatency.Milliseconds(),
 	}
@@ -33,7 +33,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ftpStatus, ftpLatency := s.checkFTP(ctx)
-	checks["ftp"] = map[string]interface{}{
+	checks["ftp"] = map[string]any{
 		"status":     ftpStatus,
 		"latency_ms": ftpLatency.Milliseconds(),
 	}
@@ -41,7 +41,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
-	checks["queues"] = map[string]interface{}{
+	checks["queues"] = map[string]any{
 		"load_queue_size":     s.queueManager.GetQueueSize(OperationTypeLoad),
 		"download_queue_size": s.queueManager.GetQueueSize(OperationTypeDownload),
 		"total_queue_size":    s.queueManager.GetTotalSize(),
@@ -49,7 +49,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		"is_shutting_down":    s.stopping.Load(),
 	}
 
-	response := map[string]interface{}{
+	response := map[string]any{
 		"status":           overallStatus,
 		"timestamp":        time.Now().Format(time.RFC3339),
 		"service":          "frontol-etl-webhook",
@@ -108,7 +108,7 @@ func (s *Server) queueStatusHandler(w http.ResponseWriter, r *http.Request) {
 		"event", "queue_status_request",
 	)
 
-	response := map[string]interface{}{
+	response := map[string]any{
 		"queue_provider":      "memory",
 		"total_queue_size":    s.queueManager.GetTotalSize(),
 		"timestamp":           time.Now().Format(time.RFC3339),
@@ -168,7 +168,7 @@ func (s *Server) listKassasHandler(w http.ResponseWriter, r *http.Request) {
 		"event", "source_folders_retrieved",
 	)
 
-	response := map[string]interface{}{
+	response := map[string]any{
 		"source_folders": sourceFolders,
 		"count":          len(sourceFolders),
 	}

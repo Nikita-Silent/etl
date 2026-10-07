@@ -84,11 +84,11 @@ func TestPoolConcurrency(t *testing.T) {
 	goroutines := 10
 	iterations := 5
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			for j := 0; j < iterations; j++ {
+			for range iterations {
 				client, err := pool.Get()
 				if err != nil {
 					t.Errorf("Goroutine %d: Get() failed: %v", id, err)
@@ -275,7 +275,7 @@ func TestPoolConcurrentWithConnection(t *testing.T) {
 	successCount := 0
 	var countMutex sync.Mutex
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()

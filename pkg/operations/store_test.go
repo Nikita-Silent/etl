@@ -27,7 +27,7 @@ func (s *stubExecutor) Exec(ctx context.Context, sql string, arguments ...any) (
 	return pgconn.CommandTag{}, s.execErr
 }
 
-func (s *stubExecutor) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+func (s *stubExecutor) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	s.queryCalls++
 	return s.rows, s.queryErr
 }

@@ -43,8 +43,8 @@ func TestSafeValue(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		input interface{}
-		want  interface{}
+		input any
+		want  any
 	}{
 		{name: "empty_string", input: "", want: nil},
 		{name: "ascii_string", input: "hello", want: "hello"},
@@ -72,8 +72,8 @@ func TestSafeValueAllowZero(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		input interface{}
-		want  interface{}
+		input any
+		want  any
 	}{
 		{name: "empty_string", input: "", want: nil},
 		{name: "ascii_string", input: "hello", want: "hello"},
@@ -132,7 +132,7 @@ func TestLoadDataWithMock(t *testing.T) {
 	mock := &MockPool{}
 	called := false
 
-	mock.LoadDataFunc = func(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]interface{}) error {
+	mock.LoadDataFunc = func(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]any) error {
 		called = true
 		if tableName != "test_table" {
 			t.Errorf("Expected tableName 'test_table', got '%s'", tableName)
@@ -146,7 +146,7 @@ func TestLoadDataWithMock(t *testing.T) {
 		return nil
 	}
 
-	err := mock.LoadData(context.Background(), nil, "test_table", []string{"col1", "col2"}, [][]interface{}{{"val1", "val2"}})
+	err := mock.LoadData(context.Background(), nil, "test_table", []string{"col1", "col2"}, [][]any{{"val1", "val2"}})
 	if err != nil {
 		t.Errorf("MockPool.LoadData() unexpected error: %v", err)
 	}
@@ -159,12 +159,12 @@ func TestLoadDataWithMock(t *testing.T) {
 func TestLoadDataEmptyRows(t *testing.T) {
 	mock := &MockPool{}
 
-	mock.LoadDataFunc = func(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]interface{}) error {
+	mock.LoadDataFunc = func(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]any) error {
 		return nil
 	}
 
 	// Empty rows should not call the function (based on real implementation).
-	err := mock.LoadData(context.Background(), nil, "test_table", []string{"col1"}, [][]interface{}{})
+	err := mock.LoadData(context.Background(), nil, "test_table", []string{"col1"}, [][]any{})
 	if err != nil {
 		t.Errorf("MockPool.LoadData() with empty rows unexpected error: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestLoadDataEmptyRows(t *testing.T) {
 func TestLoadTxTableWithMock(t *testing.T) {
 	mock := &MockPool{}
 	called := false
-	mock.LoadTxTableFunc = func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+	mock.LoadTxTableFunc = func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 		called = true
 		if tableName != "tx_item_registration_1_11" {
 			t.Fatalf("expected tableName tx_item_registration_1_11, got %s", tableName)
