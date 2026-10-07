@@ -47,6 +47,7 @@ type Config struct {
 	WebhookReportHTTPTimeout       time.Duration
 	WebhookReportResultWaitTimeout time.Duration
 	WebhookBearerToken             string // Bearer token for webhook authorization
+	WebhookAuthDisabled            bool   // Explicit opt-out: allow running without bearer token
 	HTTPReadHeaderTimeout          time.Duration
 	HTTPReadTimeout                time.Duration
 	HTTPWriteTimeout               time.Duration

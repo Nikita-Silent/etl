@@ -85,6 +85,10 @@ func LoadConfig() (*models.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	webhookAuthDisabled, err := loader.getEnvAsBoolStrict("WEBHOOK_AUTH_DISABLED", false)
+	if err != nil {
+		return nil, err
+	}
 	httpReadHeaderTimeoutSeconds, err := loader.getEnvAsIntStrict("HTTP_READ_HEADER_TIMEOUT_SECONDS", int(models.DefaultHTTPReadHeaderTimeout/time.Second))
 	if err != nil {
 		return nil, err
@@ -152,6 +156,7 @@ func LoadConfig() (*models.Config, error) {
 		WebhookReportHTTPTimeout:       time.Duration(webhookReportHTTPTimeoutSeconds) * time.Second,
 		WebhookReportResultWaitTimeout: time.Duration(webhookReportResultWaitSeconds) * time.Second,
 		WebhookBearerToken:             loader.getEnv("WEBHOOK_BEARER_TOKEN", ""),
+		WebhookAuthDisabled:            webhookAuthDisabled,
 		HTTPReadHeaderTimeout:          time.Duration(httpReadHeaderTimeoutSeconds) * time.Second,
 		HTTPReadTimeout:                time.Duration(httpReadTimeoutSeconds) * time.Second,
 		HTTPWriteTimeout:               time.Duration(httpWriteTimeoutSeconds) * time.Second,
@@ -440,6 +445,18 @@ func (envLoader) getEnvAsIntStrict(key string, defaultValue int) (int, error) {
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, fmt.Errorf("%s must be a valid integer, got %q", key, value)
+	}
+	return parsed, nil
+}
+
+func (envLoader) getEnvAsBoolStrict(key string, defaultValue bool) (bool, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean (true/false), got %q", key, value)
 	}
 	return parsed, nil
 }

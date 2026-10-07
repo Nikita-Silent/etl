@@ -623,3 +623,23 @@ func TestWebhookHandler_DefaultDate(t *testing.T) {
 		t.Fatalf("expected YYYY-MM-DD date, got %s", payload.Date)
 	}
 }
+
+func TestCheckAuthConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     models.Config
+		wantErr bool
+	}{
+		{name: "token configured", cfg: models.Config{WebhookBearerToken: "secret"}},
+		{name: "explicitly disabled", cfg: models.Config{WebhookAuthDisabled: true}},
+		{name: "empty token without opt-out", cfg: models.Config{}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkAuthConfig(&tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkAuthConfig() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

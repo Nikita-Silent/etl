@@ -170,14 +170,14 @@ clear-requests:
 clear-db:
 	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
 	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
-	docker-compose run --rm webhook-server ./clear-db --confirm
+	docker-compose run --rm tools ./clear-db --confirm
 
 # Clear database using SQL script
 clear-db-sql:
 	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
 	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
 	docker-compose exec -T webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME -f /app/scripts/clear-database.sql" || \
-	docker-compose run --rm webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME < /app/scripts/clear-database.sql"
+	docker-compose run --rm tools sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME < /app/scripts/clear-database.sql"
 
 # Initialize database
 init-db:

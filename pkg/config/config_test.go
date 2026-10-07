@@ -555,3 +555,38 @@ func TestLoadFTPConfig_InvalidPorts(t *testing.T) {
 		t.Fatalf("LoadFTPConfig() error = %v, want FTP_PORT validation error", err)
 	}
 }
+
+func TestLoadConfig_WebhookAuthDisabled(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "pass")
+	t.Setenv("FTP_USER", "user")
+	t.Setenv("FTP_PASSWORD", "pass")
+	t.Setenv("KASSA_STRUCTURE", "P13:P13")
+
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{value: "", want: false},
+		{value: "true", want: true},
+		{value: "false", want: false},
+		{value: "yes", wantErr: true},
+	} {
+		t.Run("value="+tc.value, func(t *testing.T) {
+			t.Setenv("WEBHOOK_AUTH_DISABLED", tc.value)
+			cfg, err := LoadConfig()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "WEBHOOK_AUTH_DISABLED") {
+					t.Fatalf("LoadConfig() err = %v, want WEBHOOK_AUTH_DISABLED error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadConfig() unexpected error: %v", err)
+			}
+			if cfg.WebhookAuthDisabled != tc.want {
+				t.Fatalf("WebhookAuthDisabled = %v, want %v", cfg.WebhookAuthDisabled, tc.want)
+			}
+		})
+	}
+}

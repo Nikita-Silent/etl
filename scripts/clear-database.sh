@@ -56,7 +56,7 @@ if command -v psql &> /dev/null; then
     PGPASSWORD="$DB_PASSWORD" psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -f "$sql_file"
 elif [ -n "${DOCKER_COMPOSE:-}" ] || docker compose version &> /dev/null; then
     echo "Using docker compose..."
-    docker compose run --rm --no-deps webhook-server ./clear-db --confirm
+    docker compose run --rm --no-deps tools ./clear-db --confirm
 else
     echo -e "${RED}Error: Neither psql nor docker compose found${NC}"
     exit 1
