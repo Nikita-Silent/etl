@@ -13,11 +13,11 @@
 
 ## 💻 Языки и фреймворки
 
-### Go 1.24+
+### Go 1.27+
 
 **Основной язык разработки**
 
-- **Версия:** 1.24 или выше
+- **Версия:** 1.27 или выше
 - **Преимущества для ETL:**
   - Высокая производительность
   - Встроенная поддержка concurrency (горутины)
@@ -248,7 +248,7 @@ linters:
 **Команды:**
 
 ```bash
-# Установка (Go 1.24+)
+# Установка (Go 1.27+)
 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.8.0
 
 # Запуск линтера
@@ -355,7 +355,7 @@ fmt:
 
 ```dockerfile
 # Этап 1: Сборка
-FROM golang:1.24-alpine AS builder
+FROM golang:1.27.1-alpine3.24 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

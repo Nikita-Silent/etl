@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/user/go-frontol-loader/pkg/logger"
 	"github.com/user/go-frontol-loader/pkg/models"
 )
@@ -52,6 +53,7 @@ func (s *stubRows) Scan(dest ...any) error { return nil }
 func (s *stubRows) Values() ([]any, error) { return nil, nil }
 func (s *stubRows) RawValues() [][]byte    { return nil }
 func (s *stubRows) Conn() *pgx.Conn        { return nil }
+func (s *stubRows) TypeMap() *pgtype.Map   { return nil }
 
 func newTestStore(t *testing.T, exec executor) *Store {
 	t.Helper()

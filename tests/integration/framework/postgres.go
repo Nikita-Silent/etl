@@ -72,7 +72,7 @@ func NewPostgresContainer(ctx context.Context) (*PostgresContainer, error) {
 
 	cfg := &models.Config{
 		DBHost:     host,
-		DBPort:     mappedPort.Int(),
+		DBPort:     int(mappedPort.Num()),
 		DBUser:     postgresUser,
 		DBPassword: postgresPassword,
 		DBName:     postgresDB,

@@ -21,7 +21,7 @@ services:
   
   # FTP Structure Init Container (creates folder structure)
   ftp-structure-init:
-    image: alpine:latest
+    image: alpine:3.24
     container_name: frontol-ftp-structure-init
     environment:
       FTP_USER: ${FTP_USER:-frontol}

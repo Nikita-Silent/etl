@@ -1,6 +1,6 @@
 # Правила написания кода для проекта Frontol ETL
 
-**Версия Go:** 1.24+
+**Версия Go:** 1.27+
 
 Данный документ описывает стандарты и правила написания кода для обеспечения безопасности, производительности и единого стиля.
 
@@ -728,7 +728,7 @@ linters-settings:
 
 ```dockerfile
 # ✅ ПРАВИЛЬНО: multi-stage build
-FROM golang:1.21-alpine AS builder
+FROM golang:1.27.1-alpine3.24 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

@@ -1,9 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-ARG GO_VERSION=1.24
-ARG ALPINE_VERSION=3.20
-
-FROM golang:${GO_VERSION}-alpine AS builder
+# Версии образов указаны явно (без ARG), чтобы Dependabot мог их обновлять.
+# Версия Go должна совпадать с toolchain в go.mod.
+FROM golang:1.27.1-alpine3.24 AS builder
 
 RUN apk add --no-cache git ca-certificates
 WORKDIR /src
@@ -35,7 +34,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux \
     go build -trimpath -ldflags="-s -w" -o /out/ftp-check ./cmd/ftp-check
 
-FROM alpine:${ALPINE_VERSION}
+FROM alpine:3.24
 
 RUN apk --no-cache add ca-certificates
 

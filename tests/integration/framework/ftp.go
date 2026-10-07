@@ -33,9 +33,9 @@ func NewFTPContainer(ctx context.Context) (*FTPContainer, error) {
 		Image:        ftpImage,
 		ExposedPorts: []string{"21/tcp", "21000-21010/tcp"},
 		Env: map[string]string{
-			"FTP_USER": ftpUser,
-			"FTP_PASS": ftpPassword,
-			"PASV_ADDRESS": "127.0.0.1",
+			"FTP_USER":      ftpUser,
+			"FTP_PASS":      ftpPassword,
+			"PASV_ADDRESS":  "127.0.0.1",
 			"PASV_MIN_PORT": "21000",
 			"PASV_MAX_PORT": "21010",
 		},
@@ -69,7 +69,7 @@ func NewFTPContainer(ctx context.Context) (*FTPContainer, error) {
 
 	cfg := &models.Config{
 		FTPHost:        host,
-		FTPPort:        mappedPort.Int(),
+		FTPPort:        int(mappedPort.Num()),
 		FTPUser:        ftpUser,
 		FTPPassword:    ftpPassword,
 		FTPRequestDir:  "/request",

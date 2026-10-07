@@ -238,7 +238,7 @@ SKIP_INTEGRATION_TESTS=true go test -v -tags=integration ./tests/integration/...
 ## Requirements
 
 - Docker (for testcontainers)
-- Go 1.24+
+- Go 1.27+
 - ~500MB disk space for container images
 
 ## See Also
