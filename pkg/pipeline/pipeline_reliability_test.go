@@ -66,7 +66,7 @@ func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
 		processFilesFromFTPFunc = oldProcess
 	}()
 
-	processFilesFromFTPFunc = func(ctx context.Context, ftpClient ftpclient.FTPClient, loader fileLoader, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
+	processFilesFromFTPFunc = func(ctx context.Context, ftpClient ftpclient.FTPClient, loader fileLoader, locker folderLocker, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
 		return &ProcessingStats{
 			FilesProcessed:     1,
 			TransactionsLoaded: 12,
@@ -94,6 +94,7 @@ func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
 		"2026-04-13",
 		ftpMock,
 		&mockFileLoader{},
+		newFolderLockManager(),
 		&PipelineResult{StartTime: time.Now(), Date: "2026-04-13", Status: PipelineStatusFailed},
 	)
 	if err != nil {

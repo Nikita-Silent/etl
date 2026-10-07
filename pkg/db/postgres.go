@@ -125,6 +125,13 @@ func NewPool(cfg *models.Config) (*Pool, error) {
 	return &Pool{pool}, nil
 }
 
+// ConnectDedicated открывает отдельное соединение вне пула с теми же настройками.
+// Нужно для долгоживущих сессионных блокировок (pg_advisory_lock), чтобы они
+// не занимали соединения пула, которые нужны для загрузки данных.
+func (p *Pool) ConnectDedicated(ctx context.Context) (*pgx.Conn, error) {
+	return pgx.ConnectConfig(ctx, p.Config().ConnConfig.Copy())
+}
+
 // Close closes the connection pool
 func (p *Pool) Close() {
 	p.Pool.Close()

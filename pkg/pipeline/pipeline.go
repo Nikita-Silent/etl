@@ -38,7 +38,7 @@ const (
 
 const maxErrorSamples = 5
 
-var processFilesFromFTPFunc func(context.Context, ftp.FTPClient, fileLoader, *models.Config, string, *slog.Logger) (*ProcessingStats, error) = processFilesFromFTP
+var processFilesFromFTPFunc func(context.Context, ftp.FTPClient, fileLoader, folderLocker, *models.Config, string, *slog.Logger) (*ProcessingStats, error) = processFilesFromFTP
 
 type PipelineIssueSample struct {
 	Stage string `json:"stage"`
@@ -146,11 +146,14 @@ func Run(ctx context.Context, logger *slog.Logger, cfg *models.Config, date stri
 	// Инициализация загрузчика
 	loader := repository.NewLoader(database)
 
-	return runWithClients(ctx, logger, cfg, date, ftpClient, loader, result)
+	// Блокировка папок между процессами (webhook-server, CLI loader) через PostgreSQL
+	locker := newPgFolderLocker(defaultFolderLocks, database.ConnectDedicated)
+
+	return runWithClients(ctx, logger, cfg, date, ftpClient, loader, locker, result)
 
 }
 
-func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config, date string, ftpClient ftp.FTPClient, loader fileLoader, result *PipelineResult) (*PipelineResult, error) {
+func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config, date string, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, result *PipelineResult) (*PipelineResult, error) {
 	issues := newIssueCollector()
 
 	// Шаг 1: Координация загрузки по каждой папке отдельно.
@@ -163,7 +166,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		"kassa_structure", fmt.Sprintf("%v", cfg.KassaStructure),
 	)
 
-	stats, err := processFilesFromFTPFunc(ctx, ftpClient, loader, cfg, date, logger)
+	stats, err := processFilesFromFTPFunc(ctx, ftpClient, loader, locker, cfg, date, logger)
 	if err != nil {
 		result.ErrorMessage = fmt.Sprintf("Failed to process files from FTP: %v", err)
 		issues.Merge(stats)
@@ -315,7 +318,7 @@ func stageForFileError(err error) string {
 }
 
 // processFilesFromFTP координирует полный цикл загрузки по каждой папке.
-func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
+func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
 	folders := ftp.GetAllKassaFolders(cfg)
 
 	stats := &ProcessingStats{
@@ -354,7 +357,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 
 	for _, folder := range folders {
 		wg.Go(func() {
-			folderStats := processFolderLoad(ctx, ftpClient, loader, cfg, date, folder, logger)
+			folderStats := processFolderLoad(ctx, ftpClient, loader, locker, cfg, date, folder, logger)
 
 			statsMutex.Lock()
 			defer statsMutex.Unlock()
@@ -417,7 +420,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 	return stats, nil
 }
 
-func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, date string, folder models.KassaFolder, logger *slog.Logger) folderRunResult {
+func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, cfg *models.Config, date string, folder models.KassaFolder, logger *slog.Logger) folderRunResult {
 	sourceFolder := folder.KassaCode + "/" + folder.FolderName
 	result := folderRunResult{
 		Detail: KassaProcessingStats{
@@ -456,7 +459,7 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		result.ErrorSamples = append(result.ErrorSamples, sample)
 	}
 
-	releaseLock, lockWait, err := defaultFolderLocks.acquire(ctx, sourceFolder, cfg.RetryDelay, cfg.WaitDelayMinutes)
+	releaseLock, lockWait, err := locker.acquire(ctx, sourceFolder, cfg.RetryDelay, cfg.WaitDelayMinutes)
 	if err != nil {
 		recordError("folder_lock_error", "", folder.ResponsePath, err)
 		result.Detail.LockWait = lockWait.String()

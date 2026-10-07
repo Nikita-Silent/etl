@@ -226,6 +226,7 @@ Key interfaces enable testing with mocks:
 - Goroutines for parallel file downloads/parsing
 - `sync.Mutex` protects FTP client (connections not concurrent-safe)
 - `sync.WaitGroup` for goroutine coordination
+- Per-folder lock: in-process mutex + PostgreSQL session advisory lock (`pkg/pipeline/folder_lock.go`), so webhook-server and CLI loader never process the same kassa folder concurrently
 
 **Webhook Server**:
 - Sequential operation queues prevent race conditions
