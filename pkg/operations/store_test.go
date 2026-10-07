@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,10 +21,12 @@ type stubExecutor struct {
 	execErr    error
 	queryErr   error
 	rows       pgx.Rows
+	lastSQL    string
 }
 
 func (s *stubExecutor) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	s.execCalls++
+	s.lastSQL = sql
 	return pgconn.CommandTag{}, s.execErr
 }
 
@@ -99,5 +102,45 @@ func TestStoreUpdateReturnsOpenError(t *testing.T) {
 	}
 	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusFailed}); err == nil {
 		t.Fatal("Update() expected error, got nil")
+	}
+}
+
+func TestCanTransition(t *testing.T) {
+	cases := []struct {
+		from, to Status
+		want     bool
+	}{
+		{StatusStarted, StatusQueued, true},
+		{StatusQueued, StatusProcessing, true},
+		{StatusProcessing, StatusCompleted, true},
+		{StatusProcessing, StatusTimeoutReported, true},
+		{StatusTimeoutReported, StatusCompleted, true},
+		{StatusQueued, StatusFailed, true},
+		{StatusProcessing, StatusProcessing, true},
+		// Гонка из etl-bhv: queued пришел после processing/completed.
+		{StatusProcessing, StatusQueued, false},
+		{StatusCompleted, StatusQueued, false},
+		{StatusCompleted, StatusProcessing, false},
+		{StatusCompleted, StatusTimeoutReported, false},
+		{StatusCompleted, StatusFailed, false},
+		{StatusFailed, StatusCompleted, false},
+		{StatusAbandoned, StatusCompleted, false},
+		{StatusCompleted, StatusCompleted, false},
+	}
+	for _, tc := range cases {
+		if got := CanTransition(tc.from, tc.to); got != tc.want {
+			t.Errorf("CanTransition(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.want)
+		}
+	}
+}
+
+func TestStoreUpsertGuardsTransitions(t *testing.T) {
+	exec := &stubExecutor{}
+	store := newTestStore(t, exec)
+	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusQueued}); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	if !strings.Contains(exec.lastSQL, "DO UPDATE SET") || !strings.Contains(exec.lastSQL, upsertTransitionGuard) {
+		t.Fatalf("upsert SQL is missing transition guard:\n%s", exec.lastSQL)
 	}
 }

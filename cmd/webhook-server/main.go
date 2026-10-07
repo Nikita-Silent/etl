@@ -130,6 +130,19 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:     time.Now(),
 	}
 
+	// Статус queued сохраняем до постановки в очередь: иначе воркер может успеть
+	// записать processing/completed раньше, и queued перезапишет более поздний статус.
+	s.trackOperation(ctx, operations.Record{
+		OperationID:   operationID,
+		RequestID:     requestID,
+		OperationType: string(OperationTypeLoad),
+		Status:        operations.StatusQueued,
+		Date:          date,
+		Component:     "webhook-server",
+		StartedAt:     queueItem.CreatedAt,
+		UpdatedAt:     time.Now(),
+	})
+
 	if err := s.enqueue(queueItem); err != nil {
 		now := time.Now()
 		s.trackOperation(ctx, operations.Record{
@@ -160,16 +173,6 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Service unavailable: queue is full", http.StatusServiceUnavailable)
 		return
 	}
-	s.trackOperation(ctx, operations.Record{
-		OperationID:   operationID,
-		RequestID:     requestID,
-		OperationType: string(OperationTypeLoad),
-		Status:        operations.StatusQueued,
-		Date:          date,
-		Component:     "webhook-server",
-		StartedAt:     queueItem.CreatedAt,
-		UpdatedAt:     time.Now(),
-	})
 
 	// Отвечаем клиенту немедленно
 	response := WebhookResponse{
