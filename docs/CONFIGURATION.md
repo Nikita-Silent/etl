@@ -108,7 +108,8 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `BATCH_SIZE` | ❌ Нет | `1000` | Размер batch для загрузки в БД |
 | `MAX_RETRIES` | ❌ Нет | `3` | Максимум попыток при ошибках |
 | `RETRY_DELAY_SECONDS` | ❌ Нет | `5` | Задержка между попытками (сек) |
-| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Задержка ожидания Frontol (мин) |
+| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Максимальное ожидание ответа Frontol (мин); обработка начинается раньше, как только файл ответа перестал меняться |
+| `RESPONSE_POLL_INTERVAL_SECONDS` | ❌ Нет | `10` | Интервал опроса папки ответов; файл считается готовым, когда имена и размеры совпали в двух опросах подряд |
 | `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут DB load/reconcile стадии одного файла |
 | `CLI_RUN_TIMEOUT_MINUTES` | ❌ Нет | `30` | Внешний таймаут CLI entrypoints (`cmd/loader`, `cmd/loader-local`) |
 | `OPERATION_STALE_TIMEOUT_MINUTES` | ❌ Нет | `120` | Через сколько незавершенная ETL-операция считается stale и помечается abandoned при следующем запуске |
@@ -184,7 +185,7 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 
 - `DB_CONNECT_TIMEOUT_SECONDS` - timeout на установление и первичный `Ping()` PostgreSQL.
 - `FTP_CONNECT_TIMEOUT_SECONDS` - timeout на `ftp.Dial(...)`.
-- `WAIT_DELAY_MINUTES` - бизнес-ожидание Frontol перед чтением `response` файлов.
+- `WAIT_DELAY_MINUTES` - верхняя граница ожидания ответа Frontol; папка ответов опрашивается каждые `RESPONSE_POLL_INTERVAL_SECONDS`, и обработка начинается, как только ответ стабилизировался.
 - `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на стадию `load/reconcile` одного файла.
 - `CLI_RUN_TIMEOUT_MINUTES` - внешний timeout CLI запусков ETL.
 - `OPERATION_STALE_TIMEOUT_MINUTES` - TTL для operation-level lifecycle registry; после рестарта старые `started/queued/processing/timeout_reported` операции будут помечены как `abandoned`.

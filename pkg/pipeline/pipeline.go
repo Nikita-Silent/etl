@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -503,15 +504,14 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 	}
 	result.Detail.Status = "request_sent"
 
-	if err := waitForResponses(ctx, cfg.WaitDelayMinutes); err != nil {
-		recordError("response_wait_canceled", "", folder.ResponsePath, err)
-		return result
-	}
 	result.Detail.Status = "waiting_response"
-
-	allFiles, responseFiles, skippedFiles, err := listProcessableResponseFiles(ftpClient, folder.ResponsePath)
+	allFiles, responseFiles, skippedFiles, err := waitForResponseFiles(ctx, ftpClient, folder.ResponsePath, cfg.WaitDelayMinutes, cfg.EffectiveResponsePollInterval())
 	if err != nil {
-		recordError("response_list_failed", "", folder.ResponsePath, err)
+		if ctx.Err() != nil {
+			recordError("response_wait_canceled", "", folder.ResponsePath, err)
+		} else {
+			recordError("response_list_failed", "", folder.ResponsePath, err)
+		}
 		return result
 	}
 
@@ -809,16 +809,49 @@ func removeFile(path string) error {
 	return os.Remove(path)
 }
 
-func waitForResponses(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
+// waitForResponseFiles опрашивает папку ответов каждые pollInterval, но не дольше maxWait.
+// Возвращается, как только набор необработанных файлов непуст и не изменился
+// (имена и размеры) между двумя опросами подряд — то есть касса дописала ответ.
+// Если за maxWait набор так и не стабилизировался, возвращает результат последнего
+// опроса (как раньше после фиксированной паузы).
+func waitForResponseFiles(ctx context.Context, ftpClient ftp.FTPClient, responsePath string, maxWait, pollInterval time.Duration) ([]*ftplib.Entry, []*ftplib.Entry, int, error) {
+	deadline := time.Now().Add(maxWait)
+	previous := ""
+	havePrevious := false
+	for {
+		allFiles, responseFiles, skipped, err := listProcessableResponseFiles(ftpClient, responsePath)
+		if err != nil {
+			return nil, nil, 0, err
+		}
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+		current := responseFilesSignature(responseFiles)
+		if len(responseFiles) > 0 && havePrevious && current == previous {
+			return allFiles, responseFiles, skipped, nil
+		}
+		previous, havePrevious = current, true
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return allFiles, responseFiles, skipped, nil
+		}
+
+		timer := time.NewTimer(min(pollInterval, remaining))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, 0, ctx.Err()
+		case <-timer.C:
+		}
 	}
+}
+
+func responseFilesSignature(files []*ftplib.Entry) string {
+	parts := make([]string, 0, len(files))
+	for _, file := range files {
+		parts = append(parts, fmt.Sprintf("%s:%d", file.Name, file.Size))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
 }
 
 func finalizeResult(result *PipelineResult) {

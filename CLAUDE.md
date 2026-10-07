@@ -129,7 +129,7 @@ The core `pipeline.Run()` function orchestrates a 4-step sequence:
 
 1. **Clear Request Folders** - Removes old request.txt files from all kassa folders
 2. **Send Requests** - Generates date-specific request.txt files (`DATE_FROM=YYYY-MM-DD;DATE_TO=YYYY-MM-DD`) and uploads to FTP
-3. **Wait for Responses** - Configurable delay (default 1 minute) for Frontol systems to generate export files
+3. **Wait for Responses** - Polls the response folder every `RESPONSE_POLL_INTERVAL_SECONDS` (default 10s) until the file set is non-empty and unchanged across two polls, at most `WAIT_DELAY_MINUTES` (default 1 minute)
 4. **Process Files** - Downloads, parses, and loads files in parallel using goroutines with mutex-protected FTP operations
 
 Key characteristics:

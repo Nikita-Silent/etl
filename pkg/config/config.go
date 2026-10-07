@@ -53,6 +53,10 @@ func LoadConfig() (*models.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	responsePollIntervalSeconds, err := loader.getEnvAsIntStrict("RESPONSE_POLL_INTERVAL_SECONDS", int(models.DefaultResponsePollInterval/time.Second))
+	if err != nil {
+		return nil, err
+	}
 	pipelineLoadTimeoutMinutes, err := loader.getEnvAsIntStrict("PIPELINE_LOAD_TIMEOUT_MINUTES", int(models.DefaultPipelineLoadTimeout/time.Minute))
 	if err != nil {
 		return nil, err
@@ -141,6 +145,7 @@ func LoadConfig() (*models.Config, error) {
 		MaxRetries:            maxRetries,
 		RetryDelay:            time.Duration(retryDelaySeconds) * time.Second,
 		WaitDelayMinutes:      time.Duration(waitDelayMinutes) * time.Minute,
+		ResponsePollInterval:  time.Duration(responsePollIntervalSeconds) * time.Second,
 		PipelineLoadTimeout:   time.Duration(pipelineLoadTimeoutMinutes) * time.Minute,
 		CLIRunTimeout:         time.Duration(cliRunTimeoutMinutes) * time.Minute,
 		OperationStaleTimeout: time.Duration(operationStaleTimeoutMinutes) * time.Minute,
@@ -234,6 +239,9 @@ func ValidateConfig(cfg *models.Config) error {
 	// Validate timeout settings
 	if cfg.WaitDelayMinutes < 0 {
 		return fmt.Errorf("WAIT_DELAY_MINUTES must be non-negative, got %v", cfg.WaitDelayMinutes)
+	}
+	if cfg.ResponsePollInterval < 0 {
+		return fmt.Errorf("RESPONSE_POLL_INTERVAL_SECONDS must be non-negative, got %v", cfg.ResponsePollInterval)
 	}
 	if cfg.WebhookTimeoutMinutes < 0 {
 		return fmt.Errorf("WEBHOOK_TIMEOUT_MINUTES must be non-negative, got %d", cfg.WebhookTimeoutMinutes)

@@ -31,7 +31,8 @@ type Config struct {
 	BatchSize             int
 	MaxRetries            int
 	RetryDelay            time.Duration
-	WaitDelayMinutes      time.Duration
+	WaitDelayMinutes      time.Duration // Максимальное ожидание ответа кассы
+	ResponsePollInterval  time.Duration // Интервал опроса папки ответов
 	PipelineLoadTimeout   time.Duration
 	CLIRunTimeout         time.Duration
 	OperationStaleTimeout time.Duration
