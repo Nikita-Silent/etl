@@ -1,6 +1,9 @@
 package models
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 type TxColumnKind int
 
@@ -2098,4 +2101,22 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+// ETLStateTables — служебные таблицы состояния загрузки файлов. Их нужно очищать
+// вместе с tx_* таблицами: иначе etl_file_load_state хранит content_hash уже
+// удаленных данных, и следующий запуск ETL посчитает файлы загруженными.
+// etl_operation_runs (история запусков) сюда намеренно не входит.
+var ETLStateTables = []string{"etl_file_load_state", "etl_file_parse_failures"}
+
+// ClearableTables возвращает отсортированный список tx_* таблиц и ETLStateTables
+// для полной очистки загруженных данных.
+func ClearableTables() []string {
+	tables := make([]string, 0, len(TxSchemas)+len(ETLStateTables))
+	for table := range TxSchemas {
+		tables = append(tables, table)
+	}
+	tables = append(tables, ETLStateTables...)
+	sort.Strings(tables)
+	return tables
 }
