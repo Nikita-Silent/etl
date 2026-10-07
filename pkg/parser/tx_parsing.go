@@ -21,24 +21,15 @@ var strictSchemaColumns = map[string]struct{}{
 
 type ParsedTransaction struct {
 	Table string
-	Value any
+	Value models.TxRow
 }
 
-func wrapParsed[T any](fields []string, sourceFolder string, tableName string) (ParsedTransaction, error) {
+func wrapParsed[T models.TxRow](fields []string, sourceFolder string, tableName string) (ParsedTransaction, error) {
 	val, err := parseTxModel[T](fields, sourceFolder, tableName)
 	if err != nil {
 		return ParsedTransaction{}, err
 	}
 	return ParsedTransaction{Table: tableName, Value: val}, nil
-}
-
-func appendTx[T any](table string, value any, dst *[]T) error {
-	typed, ok := value.(T)
-	if !ok {
-		return fmt.Errorf("invalid value for %s: %T", table, value)
-	}
-	*dst = append(*dst, typed)
-	return nil
 }
 
 func parseTxModel[T any](fields []string, sourceFolder string, tableName string) (T, error) {

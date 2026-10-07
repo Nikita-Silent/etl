@@ -30,7 +30,7 @@ type loaderDB interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error
+	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error
 }
 
 type retryPolicy struct {
@@ -88,32 +88,23 @@ func isRetryableError(err error) bool {
 
 // LoadFileData loads all transaction data from a file into the database
 // Implements retry logic with exponential backoff for deadlock errors
-func (l *Loader) LoadFileData(ctx context.Context, transactions map[string]any) error {
+func (l *Loader) LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error {
 	return l.loadFileData(ctx, nil, nil, transactions)
 }
 
-func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 	return l.loadFileData(ctx, fileState, staleManifest, transactions)
 }
 
-func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 	// Log all transaction types found
 	slog.DebugContext(ctx, "Transaction types found", "event", "transaction_type_scan")
-	for tableName, data := range transactions {
-		count := sliceLen(data)
-		if count > 0 {
-			slog.InfoContext(ctx, "Transaction type found",
-				"table", tableName,
-				"count", count,
-				"event", "transaction_type_count",
-			)
-		} else if count == -1 {
-			slog.WarnContext(ctx, "Unknown transaction type",
-				"table", tableName,
-				"type", fmt.Sprintf("%T", data),
-				"event", "unknown_transaction_type",
-			)
-		}
+	for _, detail := range transactions.Details() {
+		slog.InfoContext(ctx, "Transaction type found",
+			"table", detail.TableName,
+			"count", detail.Count,
+			"event", "transaction_type_count",
+		)
 	}
 
 	var lastErr error
@@ -136,9 +127,8 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 				return fmt.Errorf("failed to reconcile stale file rows: %w", err)
 			}
 
-			for _, tableName := range orderedTransactionTables(transactions) {
-				data := transactions[tableName]
-				if err := l.loadTransactionType(ctx, tx, tableName, data); err != nil {
+			for _, tableName := range transactions.Tables() {
+				if err := l.loadTransactionType(ctx, tx, tableName, transactions[tableName]); err != nil {
 					return fmt.Errorf("failed to load %s: %w", tableName, err)
 				}
 			}
@@ -293,83 +283,27 @@ func (l *Loader) upsertFileLoadState(ctx context.Context, tx pgx.Tx, fileState *
 }
 
 // loadTransactionType loads a specific transaction type
-func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
+func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 	if _, ok := models.TxSchemas[tableName]; !ok {
 		return fmt.Errorf("unknown transaction type: %s", tableName)
 	}
-	return l.db.LoadTxTable(ctx, tx, tableName, data)
-}
-
-// GetTransactionCount returns the total number of transactions
-func (l *Loader) GetTransactionCount(transactions map[string]any) int {
-	total := 0
-	for _, data := range transactions {
-		if count := sliceLen(data); count > 0 {
-			total += count
-		}
-	}
-	return total
-}
-
-// GetTransactionDetails returns detailed statistics by transaction type
-func (l *Loader) GetTransactionDetails(transactions map[string]any) []map[string]any {
-	details := make([]map[string]any, 0)
-	for _, tableName := range orderedTransactionTables(transactions) {
-		data := transactions[tableName]
-		count := sliceLen(data)
-		if count > 0 {
-			details = append(details, map[string]any{
-				"table_name": tableName,
-				"count":      count,
-			})
-		}
-	}
-	return details
+	return l.db.LoadTxTable(ctx, tx, tableName, rows)
 }
 
 // PrintStatistics prints loading statistics using structured logging
-func (l *Loader) PrintStatistics(ctx context.Context, transactions map[string]any, startTime time.Time) {
-	duration := time.Since(startTime)
-	totalCount := l.GetTransactionCount(transactions)
-
+func (l *Loader) PrintStatistics(ctx context.Context, transactions models.ParsedTransactions, startTime time.Time) {
 	slog.InfoContext(ctx, "Loading statistics",
 		"event", "loading_statistics",
-		"total_processing_time", duration.String(),
-		"total_transactions_loaded", totalCount,
+		"total_processing_time", time.Since(startTime).String(),
+		"total_transactions_loaded", transactions.Count(),
 	)
 
-	for _, tableName := range orderedTransactionTables(transactions) {
-		data := transactions[tableName]
-		count := sliceLen(data)
-		if count > 0 {
-			slog.DebugContext(ctx, "Table statistics",
-				"table", tableName,
-				"count", count,
-			)
-		}
+	for _, detail := range transactions.Details() {
+		slog.DebugContext(ctx, "Table statistics",
+			"table", detail.TableName,
+			"count", detail.Count,
+		)
 	}
-}
-func sliceLen(data any) int {
-	if data == nil {
-		return 0
-	}
-	rv := reflect.ValueOf(data)
-	if rv.Kind() != reflect.Slice {
-		return -1
-	}
-	return rv.Len()
-}
-
-func orderedTransactionTables(transactions map[string]any) []string {
-	tables := make([]string, 0, len(transactions))
-	for tableName, data := range transactions {
-		if sliceLen(data) == 0 {
-			continue
-		}
-		tables = append(tables, tableName)
-	}
-	sort.Strings(tables)
-	return tables
 }
 
 func orderedManifestTables(manifest map[string][]int64) []string {

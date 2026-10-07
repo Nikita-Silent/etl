@@ -245,8 +245,8 @@ func (p *Pool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, column
 }
 
 // LoadTxTable loads data into a tx_* table using schema-based mapping.
-func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
-	if data == nil {
+func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, txRows []models.TxRow) error {
+	if len(txRows) == 0 {
 		return nil
 	}
 	schema, ok := models.TxSchemas[tableName]
@@ -254,22 +254,14 @@ func (p *Pool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, dat
 		return fmt.Errorf("unknown tx table: %s", tableName)
 	}
 
-	rv := reflect.ValueOf(data)
-	if rv.Kind() != reflect.Slice {
-		return fmt.Errorf("data for %s is not a slice", tableName)
-	}
-	if rv.Len() == 0 {
-		return nil
-	}
-
 	columns := make([]string, 0, len(schema))
 	for _, spec := range schema {
 		columns = append(columns, spec.Name)
 	}
 
-	rows := make([][]any, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		row, err := buildTxRow(schema, rv.Index(i).Interface())
+	rows := make([][]any, len(txRows))
+	for i, txRow := range txRows {
+		row, err := buildTxRow(schema, txRow)
 		if err != nil {
 			return fmt.Errorf("failed to build row for %s: %w", tableName, err)
 		}

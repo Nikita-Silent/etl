@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/user/go-frontol-loader/pkg/models"
 )
 
 // MockPool is a mock implementation of DatabasePool for testing
@@ -12,7 +13,7 @@ type MockPool struct {
 	QueryFunc       func(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRowFunc    func(ctx context.Context, sql string, args ...any) pgx.Row
 	LoadDataFunc    func(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]any) error
-	LoadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, data any) error
+	LoadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error
 }
 
 func (m *MockPool) Close() {}
@@ -45,9 +46,9 @@ func (m *MockPool) LoadData(ctx context.Context, tx pgx.Tx, tableName string, co
 	return nil
 }
 
-func (m *MockPool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
+func (m *MockPool) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 	if m.LoadTxTableFunc != nil {
-		return m.LoadTxTableFunc(ctx, tx, tableName, data)
+		return m.LoadTxTableFunc(ctx, tx, tableName, rows)
 	}
 	return nil
 }

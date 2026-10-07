@@ -18,11 +18,9 @@ import (
 )
 
 type mockFileLoader struct {
-	getTransactionCount       func(map[string]any) int
-	loadFileData              func(context.Context, map[string]any) error
-	loadFileDataWithReconcile func(context.Context, *models.FileLoadState, map[string][]int64, map[string]any) error
+	loadFileData              func(context.Context, models.ParsedTransactions) error
+	loadFileDataWithReconcile func(context.Context, *models.FileLoadState, map[string][]int64, models.ParsedTransactions) error
 	getFileLoadState          func(context.Context, string) (*models.FileLoadState, error)
-	getDetails                func(map[string]any) []map[string]any
 	// parseFailures — in-memory аналог etl_file_parse_failures
 	parseFailures map[string]models.FileParseFailure
 }
@@ -49,21 +47,14 @@ func (m *mockFileLoader) RecordFileParseFailure(ctx context.Context, failure mod
 	return nil
 }
 
-func (m *mockFileLoader) GetTransactionCount(transactions map[string]any) int {
-	if m.getTransactionCount != nil {
-		return m.getTransactionCount(transactions)
-	}
-	return 0
-}
-
-func (m *mockFileLoader) LoadFileData(ctx context.Context, transactions map[string]any) error {
+func (m *mockFileLoader) LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error {
 	if m.loadFileData != nil {
 		return m.loadFileData(ctx, transactions)
 	}
 	return nil
 }
 
-func (m *mockFileLoader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+func (m *mockFileLoader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 	if m.loadFileDataWithReconcile != nil {
 		return m.loadFileDataWithReconcile(ctx, fileState, staleManifest, transactions)
 	}
@@ -75,13 +66,6 @@ func (m *mockFileLoader) GetFileLoadState(ctx context.Context, logicalKey string
 		return m.getFileLoadState(ctx, logicalKey)
 	}
 	return nil, nil
-}
-
-func (m *mockFileLoader) GetTransactionDetails(transactions map[string]any) []map[string]any {
-	if m.getDetails != nil {
-		return m.getDetails(transactions)
-	}
-	return nil
 }
 
 func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
@@ -172,8 +156,7 @@ func TestProcessFileFinalizesAfterMarkFailureWithoutReload(t *testing.T) {
 	}
 
 	loader := &mockFileLoader{
-		getTransactionCount: func(transactions map[string]any) int { return 1346 },
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 			loadCalls++
 			committed = fileState
 			return nil
@@ -229,7 +212,7 @@ func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 	}
 
 	loader := &mockFileLoader{
-		loadFileData: func(ctx context.Context, transactions map[string]any) error {
+		loadFileData: func(ctx context.Context, transactions models.ParsedTransactions) error {
 			loadCalls++
 			return nil
 		},
@@ -300,7 +283,6 @@ func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
 	}
 
 	loader := &mockFileLoader{
-		getTransactionCount: func(transactions map[string]any) int { return 1346 },
 		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
 			return &models.FileLoadState{
 				LogicalKey:    logicalKey,
@@ -313,14 +295,11 @@ func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
 				},
 			}, nil
 		},
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 			reconcileCalls++
 			gotSourceFolder = fileState.SourceFolder
 			gotManifest = staleManifest
 			return nil
-		},
-		getDetails: func(transactions map[string]any) []map[string]any {
-			return []map[string]any{{"table_name": "tx_document_open_42", "count": 82}}
 		},
 	}
 
@@ -363,11 +342,10 @@ func TestProcessFileDoesNotReconcileDifferentRequestedDates(t *testing.T) {
 		MarkFileAsProcessedFunc: func(remotePath string) error { return nil },
 	}
 	loader := &mockFileLoader{
-		getTransactionCount: func(transactions map[string]any) int { return 1346 },
 		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
 			return nil, nil
 		},
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
+		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
 			reconcileCalls++
 			if len(staleManifest) != 0 {
 				t.Fatalf("staleManifest = %+v, want empty for different requested date", staleManifest)

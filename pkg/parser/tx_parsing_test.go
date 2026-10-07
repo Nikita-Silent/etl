@@ -293,19 +293,3 @@ func TestWrapParsed(t *testing.T) {
 		t.Fatalf("Value type = %T, want TxItemRegistration1_11", result.Value)
 	}
 }
-
-func TestAppendTx(t *testing.T) {
-	var dst []models.TxItemRegistration1_11
-	value := models.TxItemRegistration1_11{TransactionIDUnique: 1}
-	if err := appendTx("tx_item_registration_1_11", value, &dst); err != nil {
-		t.Fatalf("appendTx() unexpected error: %v", err)
-	}
-	if len(dst) != 1 || dst[0].TransactionIDUnique != 1 {
-		t.Fatalf("appendTx() appended value mismatch: %#v", dst)
-	}
-
-	err := appendTx("tx_item_registration_1_11", models.TxItemTax4_14{}, &dst)
-	if err == nil || !strings.Contains(err.Error(), "invalid value") {
-		t.Fatalf("appendTx() expected type error, got %v", err)
-	}
-}

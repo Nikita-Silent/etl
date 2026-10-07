@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -22,13 +21,11 @@ import (
 )
 
 type fileLoader interface {
-	GetTransactionCount(transactions map[string]any) int
-	LoadFileData(ctx context.Context, transactions map[string]any) error
-	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error
+	LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error
+	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
 	GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error)
 	RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error
-	GetTransactionDetails(transactions map[string]any) []map[string]any
 }
 
 type PipelineStatus string
@@ -289,7 +286,7 @@ type fileTask struct {
 
 type fileProcessOutcome struct {
 	LoadedTransactions int
-	TransactionDetails []map[string]any
+	TransactionDetails []models.TableCount
 	Recovered          bool
 }
 
@@ -537,9 +534,7 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 			result.Detail.FilesRecovered++
 		}
 		for _, detail := range outcome.TransactionDetails {
-			tableName, _ := detail["table_name"].(string)
-			count, _ := detail["count"].(int)
-			result.TransactionDetails[tableName] += count
+			result.TransactionDetails[detail.TableName] += detail.Count
 		}
 		logger.InfoContext(ctx, "Successfully processed file",
 			"file", file.Name,
@@ -713,11 +708,8 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	}
 
 	// Подсчитываем количество транзакций перед загрузкой
-	transactionCount := loader.GetTransactionCount(transactions)
-	manifest, err := buildTransactionManifest(transactions)
-	if err != nil {
-		return outcome, newStagedFileError("file_manifest_error", fmt.Errorf("failed to build transaction manifest: %w", err))
-	}
+	transactionCount := transactions.Count()
+	manifest := transactions.Manifest()
 
 	logger.InfoContext(ctx, "Found transactions in file",
 		"file", filename,
@@ -760,7 +752,7 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 			"event", "transactions_loaded",
 		)
 		outcome.LoadedTransactions = transactionCount
-		outcome.TransactionDetails = loader.GetTransactionDetails(transactions)
+		outcome.TransactionDetails = transactions.Details()
 	} else {
 		logger.DebugContext(ctx, "No transactions to load (file contains only header)",
 			"event", "no_transactions",
@@ -775,33 +767,6 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	}
 
 	return outcome, nil
-}
-
-func buildTransactionManifest(transactions map[string]any) (map[string][]int64, error) {
-	manifest := make(map[string][]int64)
-	for tableName, data := range transactions {
-		rv := reflect.ValueOf(data)
-		if !rv.IsValid() || rv.Kind() != reflect.Slice || rv.Len() == 0 {
-			continue
-		}
-		ids := make([]int64, 0, rv.Len())
-		for i := 0; i < rv.Len(); i++ {
-			row := rv.Index(i)
-			if row.Kind() == reflect.Pointer {
-				row = row.Elem()
-			}
-			if row.Kind() != reflect.Struct {
-				return nil, fmt.Errorf("table %s row %d is not struct", tableName, i)
-			}
-			field := row.FieldByName("TransactionIDUnique")
-			if !field.IsValid() || field.Kind() != reflect.Int64 {
-				return nil, fmt.Errorf("table %s row %d missing TransactionIDUnique", tableName, i)
-			}
-			ids = append(ids, field.Int())
-		}
-		manifest[tableName] = ids
-	}
-	return manifest, nil
 }
 
 // removeFile удаляет файл, игнорируя ошибки

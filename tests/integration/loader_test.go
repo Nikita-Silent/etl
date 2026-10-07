@@ -4,12 +4,16 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/user/go-frontol-loader/pkg/db"
+	"github.com/user/go-frontol-loader/pkg/migrate"
 	"github.com/user/go-frontol-loader/pkg/models"
+	"github.com/user/go-frontol-loader/pkg/parser"
 	"github.com/user/go-frontol-loader/pkg/repository"
 )
 
@@ -30,21 +34,61 @@ func TestLoaderWithDatabase(t *testing.T) {
 	}
 	defer pool.Close()
 
+	migrator, err := migrate.NewMigrator(cfg)
+	if err != nil {
+		t.Fatalf("create migrator: %v", err)
+	}
+	if err := migrator.Up(); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	_ = migrator.Close()
+
 	loader := repository.NewLoader(pool)
-	if loader == nil {
-		t.Fatal("NewLoader returned nil")
+	ctx := context.Background()
+
+	// Реальная выгрузка Frontol: разбор и загрузка всех типов транзакций в PostgreSQL.
+	sourceFolder := fmt.Sprintf("IT/%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		for _, table := range models.ClearableTables() {
+			if _, ok := models.TxSchemas[table]; ok {
+				_, _ = pool.Exec(context.Background(), "DELETE FROM "+table+" WHERE source_folder = $1", sourceFolder)
+			}
+		}
+	})
+
+	transactions, _, err := parser.ParseFile(filepath.Join("..", "..", "data", "response.txt"), sourceFolder)
+	if err != nil {
+		t.Fatalf("ParseFile(): %v", err)
+	}
+	if err := loader.LoadFileData(ctx, transactions); err != nil {
+		t.Fatalf("LoadFileData(): %v", err)
 	}
 
-	// Test GetTransactionCount with empty data
-	count := loader.GetTransactionCount(map[string]any{})
-	if count != 0 {
-		t.Errorf("Expected 0 transactions, got %d", count)
+	total := 0
+	for _, detail := range transactions.Details() {
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+detail.TableName+" WHERE source_folder = $1", sourceFolder).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", detail.TableName, err)
+		}
+		if count != detail.Count {
+			t.Errorf("%s rows = %d, want %d", detail.TableName, count, detail.Count)
+		}
+		total += count
+	}
+	if total != 1346 {
+		t.Fatalf("loaded rows = %d, want 1346", total)
 	}
 
-	// Test GetTransactionDetails with empty data
-	details := loader.GetTransactionDetails(map[string]any{})
-	if len(details) != 0 {
-		t.Errorf("Expected 0 details, got %d", len(details))
+	// Повторная загрузка идемпотентна (upsert по transaction_id_unique, source_folder).
+	if err := loader.LoadFileData(ctx, transactions); err != nil {
+		t.Fatalf("second LoadFileData(): %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM tx_item_registration_1_11 WHERE source_folder = $1", sourceFolder).Scan(&count); err != nil {
+		t.Fatalf("count after reload: %v", err)
+	}
+	if count != len(transactions["tx_item_registration_1_11"]) {
+		t.Fatalf("rows after reload = %d, want %d", count, len(transactions["tx_item_registration_1_11"]))
 	}
 }
 
@@ -68,10 +112,8 @@ func TestLoaderPrintStatistics(t *testing.T) {
 	loader := repository.NewLoader(pool)
 	ctx := context.Background()
 
-	transactions := map[string]any{
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{
-			{TransactionIDUnique: 1, SourceFolder: "test"},
-		},
+	transactions := models.ParsedTransactions{
+		"tx_item_registration_1_11": {models.TxItemRegistration1_11{TransactionIDUnique: 1, SourceFolder: "test"}},
 	}
 
 	// Should not panic

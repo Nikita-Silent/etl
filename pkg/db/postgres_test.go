@@ -173,7 +173,7 @@ func TestLoadDataEmptyRows(t *testing.T) {
 func TestLoadTxTableWithMock(t *testing.T) {
 	mock := &MockPool{}
 	called := false
-	mock.LoadTxTableFunc = func(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
+	mock.LoadTxTableFunc = func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 		called = true
 		if tableName != "tx_item_registration_1_11" {
 			t.Fatalf("expected tableName tx_item_registration_1_11, got %s", tableName)
