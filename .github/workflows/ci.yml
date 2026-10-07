@@ -8,7 +8,7 @@ on:
 
 jobs:
   checks:
-    name: Lint And Reliability Tests
+    name: Lint, Vet, Unit Tests, Vulncheck
     runs-on: ubuntu-latest
 
     steps:
@@ -24,10 +24,65 @@ jobs:
       - name: Install golangci-lint
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
-      - name: Vet integration-tagged code
-        run: go vet -tags=integration ./...
-
+      # fmt-check, vet (включая -tags=integration), check-go-version,
+      # golangci-lint, go test -race ./..., govulncheck
       - name: Run CI checks
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
           make ci
+
+  integration:
+    name: Integration Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: frontol_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: kassa_db_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U frontol_user -d kassa_db_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+
+    env:
+      TEST_DB_HOST: localhost
+      TEST_DB_PORT: "5433"
+      TEST_DB_USER: frontol_user
+      TEST_DB_PASSWORD: test_password
+      TEST_DB_NAME: kassa_db_test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check migrations apply, roll back and re-apply
+        env:
+          DB_HOST: localhost
+          DB_PORT: "5433"
+          DB_USER: frontol_user
+          DB_PASSWORD: test_password
+          DB_NAME: migrate_check
+          DB_SSLMODE: disable
+        run: |
+          go build -o /tmp/migrate ./cmd/migrate
+          /tmp/migrate up
+          /tmp/migrate down
+          /tmp/migrate up
+          /tmp/migrate version
+
+      # Падает, если какой-либо интеграционный тест был пропущен.
+      # Тесты на testcontainers используют Docker раннера.
+      - name: Run integration tests
+        run: make test-integration-db

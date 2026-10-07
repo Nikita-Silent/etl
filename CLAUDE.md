@@ -290,10 +290,10 @@ bd close <id>
 
 ### CI/CD Pipeline
 
-GitHub Actions workflow (`.github/workflows/ci.yml`) runs:
-1. **Test Job**: go vet, unit tests with race detection, integration tests with PostgreSQL
-2. **Lint Job**: golangci-lint with custom configuration
-3. **Build Job**: Compiles all 12 binaries (webhook-server, loader, migrate, check-missing, clear-db, ftp-check, ftp-server, restore-raw-data, etc.)
-4. **Docker Job**: Validates Docker image build and docker-compose config
+GitHub Actions workflow (`.github/workflows/ci.yml`) runs two jobs:
+1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), golangci-lint, `go test -race ./...`, govulncheck
+2. **integration** — PostgreSQL service container: migrations up → down → up, then `make test-integration-db` (all `integration`-tagged tests in `pkg/` and `tests/integration/`; fails if any test is skipped)
+
+`.github/workflows/docker.yml` builds the multi-arch image; `release.yml` builds binaries on tags.
 
 Integration tests use `docker-compose.test.yml` with PostgreSQL on port 5433.

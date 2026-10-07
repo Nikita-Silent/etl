@@ -139,7 +139,8 @@ make test-bench
 # Комбо: форматирование + линтер + тесты
 make check
 
-# CI gate: lint + focused regression + race on critical packages
+# CI gate: gofmt check + vet (вкл. integration tag) + проверка версии Go
+# в Dockerfile + golangci-lint + go test -race ./... + govulncheck
 make ci
 ```
 
@@ -458,7 +459,15 @@ LIMIT 10;
 ```bash
 # Требуют запущенные сервисы (БД, FTP)
 INTEGRATION_TEST=true make test-integration
+
+# То же, что в CI: БД из docker-compose.test.yml (порт 5433, TEST_DB_* env),
+# падает, если хоть один тест пропущен
+docker-compose -f docker-compose.test.yml up -d
+make test-integration-db
 ```
+
+> В rootless Docker проброшенные порты могут быть недоступны из песочницы/контейнера,
+> из-за чего тесты на testcontainers падают по таймауту. В CI (обычный Docker) это не проявляется.
 
 **Что тестируется:**
 - ✅ Подключение к PostgreSQL

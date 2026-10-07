@@ -1,6 +1,8 @@
 # Makefile for Frontol ETL Docker deployment
 
-.PHONY: help build up down logs clean test dev prod
+.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci
+
+GOVULNCHECK_VERSION ?= v1.8.0
 
 # Default target
 help:
@@ -278,7 +280,34 @@ check: fmt lint test-go
 	@echo "All checks passed!"
 
 # CI pipeline
-ci: fmt lint test-reliability test-race-critical
+# Check formatting without modifying files
+fmt-check:
+	@unformatted=$$(gofmt -l .); \
+	if [ -n "$$unformatted" ]; then echo "Unformatted files:"; echo "$$unformatted"; exit 1; fi
+
+# Vet regular and integration-tagged code
+vet:
+	go vet ./...
+	go vet -tags=integration ./...
+
+# Scan for known vulnerabilities in reachable code
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+# Dockerfile golang image must match go.mod toolchain
+check-go-version:
+	./scripts/check-go-version.sh
+
+# Integration tests against PostgreSQL from TEST_DB_* env (see docker-compose.test.yml).
+# Fails if any test was skipped, so a missing DB never passes silently.
+test-integration-db:
+	@status=0; \
+	go test -count=1 -v -tags=integration ./pkg/... ./tests/integration/... > integration-test.log 2>&1 || status=$$?; \
+	cat integration-test.log; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if grep -q -- '--- SKIP' integration-test.log; then echo "Integration tests were skipped:"; grep -- '--- SKIP' integration-test.log; exit 1; fi
+
+ci: fmt-check vet check-go-version lint test-race vulncheck
 	@echo "CI pipeline completed!"
 
 # Build binaries locally
