@@ -115,6 +115,24 @@ func TestWebhookHandler_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestWebhookHandler_BodyTooLarge(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	body := `{"date":"2024-01-01","pad":"` + strings.Repeat("x", maxLoadRequestBodyBytes) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+	if size := s.queueManager.GetOrCreateQueue(OperationTypeLoad).Size(); size != 0 {
+		t.Fatalf("expected nothing enqueued, got %d", size)
+	}
+}
+
 func TestWebhookHandler_InvalidDate(t *testing.T) {
 	s := newTestServer(t, "token")
 	mux := newTestMux(s)

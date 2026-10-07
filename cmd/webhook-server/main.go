@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,10 @@ import (
 	"github.com/user/go-frontol-loader/pkg/operations"
 	"github.com/user/go-frontol-loader/pkg/validation"
 )
+
+// maxLoadRequestBodyBytes ограничивает размер тела POST /api/load.
+// Тело содержит только {"date": "YYYY-MM-DD"}, поэтому 64 КБ с большим запасом.
+const maxLoadRequestBodyBytes = 64 << 10
 
 // WebhookRequest представляет запрос к webhook
 type WebhookRequest struct {
@@ -50,8 +55,18 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	logAPIRequestReceived(ctx, log, audit)
 
-	// Читаем тело запроса
+	// Читаем тело запроса с ограничением размера, чтобы большой запрос не исчерпал память
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoadRequestBodyBytes)
 	body, err := io.ReadAll(r.Body)
+	if maxErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		log.WarnContext(ctx, "Request body too large",
+			"limit_bytes", maxErr.Limit,
+			"event", "request_body_too_large",
+		)
+		logAPIRequestRejected(ctx, log, audit, http.StatusRequestEntityTooLarge, "request_body_too_large")
+		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "Error reading request body",
 			"error", err.Error(),
