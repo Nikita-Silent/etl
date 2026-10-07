@@ -43,7 +43,6 @@ func (s *Server) Run() error {
 		)
 	} else {
 		s.logger.Info("Bearer token configured - authorization is ENABLED",
-			"token_length", len(s.config.WebhookBearerToken),
 			"event", "auth_config_loaded",
 		)
 	}
