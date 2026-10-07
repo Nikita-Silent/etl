@@ -63,6 +63,10 @@ func (m *loaderDBMock) Query(ctx context.Context, sql string, args ...any) (pgx.
 func (m *loaderDBMock) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return nil
 }
+func (m *loaderDBMock) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
 func (m *loaderDBMock) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error {
 	if m.loadTxTableFunc != nil {
 		return m.loadTxTableFunc(ctx, tx, tableName, data)

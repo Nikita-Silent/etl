@@ -29,6 +29,7 @@ type loaderDB interface {
 	BeginTx(ctx context.Context) (pgx.Tx, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data any) error
 }
 
@@ -221,6 +222,44 @@ func (l *Loader) GetFileLoadState(ctx context.Context, logicalKey string) (*mode
 		}
 	}
 	return &state, nil
+}
+
+// GetFileParseFailure возвращает запись карантина для конкретного содержимого файла
+// или nil, если этот файл не помещен в карантин.
+func (l *Loader) GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error) {
+	var failure models.FileParseFailure
+	err := l.db.QueryRow(ctx, `
+		SELECT logical_key, content_hash, remote_path, COALESCE(requested_date::text, ''), source_folder,
+		       last_error, attempts, first_failed_at, last_failed_at
+		FROM etl_file_parse_failures
+		WHERE logical_key = $1 AND content_hash = $2
+	`, logicalKey, contentHash).Scan(&failure.LogicalKey, &failure.ContentHash, &failure.RemotePath, &failure.RequestedDate,
+		&failure.SourceFolder, &failure.LastError, &failure.Attempts, &failure.FirstFailedAt, &failure.LastFailedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("query file parse failure: %w", err)
+	}
+	return &failure, nil
+}
+
+// RecordFileParseFailure помещает файл в карантин (или увеличивает счетчик попыток).
+func (l *Loader) RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error {
+	_, err := l.db.Exec(ctx, `
+		INSERT INTO etl_file_parse_failures (
+			logical_key, content_hash, remote_path, requested_date, source_folder, last_error
+		) VALUES ($1, $2, $3, NULLIF($4, '')::date, $5, $6)
+		ON CONFLICT (logical_key, content_hash)
+		DO UPDATE SET
+			last_error = EXCLUDED.last_error,
+			attempts = etl_file_parse_failures.attempts + 1,
+			last_failed_at = NOW()
+	`, failure.LogicalKey, failure.ContentHash, failure.RemotePath, failure.RequestedDate, failure.SourceFolder, failure.LastError)
+	if err != nil {
+		return fmt.Errorf("record file parse failure: %w", err)
+	}
+	return nil
 }
 
 func (l *Loader) upsertFileLoadState(ctx context.Context, tx pgx.Tx, fileState *models.FileLoadState) error {

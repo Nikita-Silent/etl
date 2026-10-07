@@ -23,6 +23,30 @@ type mockFileLoader struct {
 	loadFileDataWithReconcile func(context.Context, *models.FileLoadState, map[string][]int64, map[string]any) error
 	getFileLoadState          func(context.Context, string) (*models.FileLoadState, error)
 	getDetails                func(map[string]any) []map[string]any
+	// parseFailures — in-memory аналог etl_file_parse_failures
+	parseFailures map[string]models.FileParseFailure
+}
+
+func (m *mockFileLoader) GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error) {
+	failure, ok := m.parseFailures[logicalKey+"|"+contentHash]
+	if !ok {
+		return nil, nil
+	}
+	return &failure, nil
+}
+
+func (m *mockFileLoader) RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error {
+	if m.parseFailures == nil {
+		m.parseFailures = make(map[string]models.FileParseFailure)
+	}
+	key := failure.LogicalKey + "|" + failure.ContentHash
+	if existing, ok := m.parseFailures[key]; ok {
+		failure.Attempts = existing.Attempts + 1
+	} else {
+		failure.Attempts = 1
+	}
+	m.parseFailures[key] = failure
+	return nil
 }
 
 func (m *mockFileLoader) GetTransactionCount(transactions map[string]any) int {
@@ -120,67 +144,9 @@ func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
 	}
 }
 
-func TestProcessFilePersistsPendingFinalizationState(t *testing.T) {
-	localDir := t.TempDir()
-	folder := models.KassaFolder{
-		KassaCode:    "P13",
-		FolderName:   "P13",
-		ResponsePath: "/response/P13",
-	}
-	samplePath := filepath.Join(findRepoRoot(t), "data", "response.txt")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	loadCalls := 0
-
-	ftpMock := &ftpclient.MockClient{
-		DownloadFileFunc: func(remotePath, localPath string) error {
-			return copyFile(samplePath, localPath)
-		},
-		MarkFileAsProcessedFunc: func(remotePath string) error {
-			return errors.New("rename failed")
-		},
-	}
-
-	loader := &mockFileLoader{
-		getTransactionCount: func(transactions map[string]any) int { return 1346 },
-		loadFileData: func(ctx context.Context, transactions map[string]any) error {
-			loadCalls++
-			return nil
-		},
-		getDetails: func(transactions map[string]any) []map[string]any {
-			return []map[string]any{{"table_name": "tx_document_open_42", "count": 82}}
-		},
-	}
-
-	_, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "response.txt", folder, "2024-12-01", logger)
-	if err == nil {
-		t.Fatal("processFile() expected error when mark processed fails")
-	}
-	if loadCalls != 1 {
-		t.Fatalf("processFile() load calls = %d, want %d", loadCalls, 1)
-	}
-
-	hash, err := hashLocalFile(samplePath)
-	if err != nil {
-		t.Fatalf("hashLocalFile() unexpected error: %v", err)
-	}
-	store := newFileLifecycleStore(localDir)
-	record, err := store.Load(store.key("/response/P13/response.txt|2024-12-01", hash))
-	if err != nil {
-		t.Fatalf("Load() unexpected error: %v", err)
-	}
-	if record == nil {
-		t.Fatal("Load() returned nil record")
-	}
-	if record.Stage != fileLifecycleStagePendingFinalize {
-		t.Fatalf("record stage = %q, want %q", record.Stage, fileLifecycleStagePendingFinalize)
-	}
-	if record.TransactionCount != 1346 {
-		t.Fatalf("record transaction count = %d, want %d", record.TransactionCount, 1346)
-	}
-}
-
-func TestProcessFileRecoversPendingFinalizationWithoutReload(t *testing.T) {
-	localDir := t.TempDir()
+// Коммит в БД прошел, а пометка файла на FTP упала: следующий запуск видит тот же
+// content_hash в etl_file_load_state и только финализирует FTP, без повторной загрузки.
+func TestProcessFileFinalizesAfterMarkFailureWithoutReload(t *testing.T) {
 	folder := models.KassaFolder{
 		KassaCode:    "P13",
 		FolderName:   "P13",
@@ -190,29 +156,7 @@ func TestProcessFileRecoversPendingFinalizationWithoutReload(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	loadCalls := 0
 	markCalls := 0
-
-	hash, err := hashLocalFile(samplePath)
-	if err != nil {
-		t.Fatalf("hashLocalFile() unexpected error: %v", err)
-	}
-	store := newFileLifecycleStore(localDir)
-	record := &fileLifecycleRecord{
-		Key:              store.key("/response/P13/response.txt|2024-12-01", hash),
-		LogicalKey:       "/response/P13/response.txt|2024-12-01",
-		RemotePath:       "/response/P13/response.txt",
-		RequestedDate:    "2024-12-01",
-		Filename:         "response.txt",
-		SourceFolder:     "P13/P13",
-		DBID:             "1",
-		ReportNum:        "24335",
-		ContentHash:      hash,
-		TransactionCount: 1346,
-		Stage:            fileLifecycleStagePendingFinalize,
-		UpdatedAt:        time.Now(),
-	}
-	if err := store.Save(record); err != nil {
-		t.Fatalf("Save() unexpected error: %v", err)
-	}
+	var committed *models.FileLoadState
 
 	ftpMock := &ftpclient.MockClient{
 		DownloadFileFunc: func(remotePath, localPath string) error {
@@ -220,47 +164,48 @@ func TestProcessFileRecoversPendingFinalizationWithoutReload(t *testing.T) {
 		},
 		MarkFileAsProcessedFunc: func(remotePath string) error {
 			markCalls++
+			if markCalls == 1 {
+				return errors.New("rename failed")
+			}
 			return nil
 		},
 	}
 
 	loader := &mockFileLoader{
 		getTransactionCount: func(transactions map[string]any) int { return 1346 },
-		loadFileData: func(ctx context.Context, transactions map[string]any) error {
+		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
 			loadCalls++
+			committed = fileState
 			return nil
+		},
+		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
+			return committed, nil
 		},
 	}
 
-	outcome, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "response.txt", folder, "2024-12-01", logger)
-	if err != nil {
-		t.Fatalf("processFile() unexpected error: %v", err)
+	cfg := &models.Config{LocalDir: t.TempDir()}
+	_, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger)
+	if err == nil || stageForFileError(err) != "file_finalize_error" {
+		t.Fatalf("first processFile() error = %v, want file_finalize_error", err)
 	}
-	if loadCalls != 0 {
-		t.Fatalf("processFile() load calls = %d, want %d", loadCalls, 0)
-	}
-	if markCalls != 1 {
-		t.Fatalf("processFile() mark calls = %d, want %d", markCalls, 1)
-	}
-	if !outcome.Recovered {
-		t.Fatal("processFile() should report recovered lifecycle state")
-	}
-	if outcome.LoadedTransactions != 0 {
-		t.Fatalf("processFile() loaded transactions = %d, want 0 during recovery", outcome.LoadedTransactions)
+	if loadCalls != 1 {
+		t.Fatalf("first processFile() load calls = %d, want 1", loadCalls)
 	}
 
-	updated, err := store.Load(record.Key)
+	outcome, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger)
 	if err != nil {
-		t.Fatalf("Load() unexpected error: %v", err)
+		t.Fatalf("second processFile() unexpected error: %v", err)
 	}
-	if updated == nil {
-		t.Fatal("Load() returned nil updated record")
+	if loadCalls != 1 {
+		t.Fatalf("second processFile() load calls = %d, want still 1", loadCalls)
 	}
-	if updated.Stage != fileLifecycleStageCompleted {
-		t.Fatalf("updated record stage = %q, want %q", updated.Stage, fileLifecycleStageCompleted)
+	if markCalls != 2 {
+		t.Fatalf("mark processed calls = %d, want 2", markCalls)
+	}
+	if !outcome.Recovered || outcome.LoadedTransactions != 0 {
+		t.Fatalf("second processFile() outcome = %+v, want recovered without load", outcome)
 	}
 }
-
 func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 	localDir := t.TempDir()
 	folder := models.KassaFolder{
@@ -302,13 +247,12 @@ func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 	}
 
 	hash := sha256.Sum256(badContent)
-	store := newFileLifecycleStore(localDir)
-	record, err := store.Load(store.key("/response/P13/broken.txt|2024-12-01", hex.EncodeToString(hash[:])))
+	failure, err := loader.GetFileParseFailure(context.Background(), "/response/P13/broken.txt|2024-12-01", hex.EncodeToString(hash[:]))
 	if err != nil {
-		t.Fatalf("Load() unexpected error: %v", err)
+		t.Fatalf("GetFileParseFailure() unexpected error: %v", err)
 	}
-	if record == nil || record.Stage != fileLifecycleStageParseFailed {
-		t.Fatalf("expected parse_failed lifecycle record, got %#v", record)
+	if failure == nil || failure.SourceFolder != "P13/P13" || failure.LastError == "" {
+		t.Fatalf("expected parse failure record, got %#v", failure)
 	}
 
 	_, err = processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "broken.txt", folder, "2024-12-01", logger)
@@ -325,7 +269,6 @@ func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 		t.Fatalf("processFile() load calls after quarantine = %d, want 0", loadCalls)
 	}
 }
-
 func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
 	localDir := t.TempDir()
 	folder := models.KassaFolder{
@@ -442,78 +385,33 @@ func TestProcessFileDoesNotReconcileDifferentRequestedDates(t *testing.T) {
 	}
 }
 
-func TestProcessFileUsesDurableStateWhenLocalStateSaveFails(t *testing.T) {
-	localDir := t.TempDir()
-	folder := models.KassaFolder{
-		KassaCode:    "P13",
-		FolderName:   "P13",
-		ResponsePath: "/response/P13",
-	}
-	samplePath := filepath.Join(findRepoRoot(t), "data", "response.txt")
+// Карантин хранится в БД, а не в LOCAL_DIR: новый LOCAL_DIR (перезапуск
+// контейнера) не снимает карантин.
+func TestProcessFileQuarantineSurvivesLocalDirReset(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	loadCalls := 0
-	markCalls := 0
-	blockingStatePath := filepath.Join(localDir, ".etl-state")
-	if err := os.MkdirAll(blockingStatePath, 0500); err != nil {
-		t.Fatalf("MkdirAll() unexpected error: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(blockingStatePath, 0750) })
-
+	badContent := []byte("1\nDB_TEST\nREPORT_001\nnot-a-number;01.12.2024;10:30:00;1;1;100;1\n")
 	ftpMock := &ftpclient.MockClient{
 		DownloadFileFunc: func(remotePath, localPath string) error {
-			return copyFile(samplePath, localPath)
-		},
-		MarkFileAsProcessedFunc: func(remotePath string) error {
-			markCalls++
-			return nil
-		},
-	}
-
-	loader := &mockFileLoader{
-		getTransactionCount: func(transactions map[string]any) int { return 1346 },
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error {
-			loadCalls++
-			return nil
-		},
-		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
-			if loadCalls == 0 {
-				return nil, nil
+			if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
+				return err
 			}
-			hash, err := hashLocalFile(samplePath)
-			if err != nil {
-				t.Fatalf("hashLocalFile() unexpected error: %v", err)
-			}
-			return &models.FileLoadState{
-				LogicalKey:    logicalKey,
-				RemotePath:    "/response/P13/response.txt",
-				RequestedDate: "2024-12-01",
-				SourceFolder:  "P13/P13",
-				ContentHash:   hash,
-			}, nil
+			return os.WriteFile(localPath, badContent, 0640)
 		},
 	}
+	loader := &mockFileLoader{}
 
-	cfg := &models.Config{LocalDir: localDir}
-	_, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger)
-	if err == nil || stageForFileError(err) != "file_state_save_error" {
-		t.Fatalf("processFile() error = %v, want file_state_save_error", err)
+	firstDir := t.TempDir()
+	if _, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: firstDir}, "broken.txt", folder, "2024-12-01", logger); stageForFileError(err) != "file_parse_error" {
+		t.Fatalf("first run err = %v, want file_parse_error", err)
 	}
-	if loadCalls != 1 {
-		t.Fatalf("first processFile() load calls = %d, want 1", loadCalls)
+	if _, err := os.Stat(filepath.Join(firstDir, ".etl-state")); !os.IsNotExist(err) {
+		t.Fatalf("local lifecycle state must not be written, stat err = %v", err)
 	}
-
-	_, err = processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "response.txt", folder, "2024-12-01", logger)
-	if err != nil {
-		t.Fatalf("second processFile() unexpected error: %v", err)
-	}
-	if loadCalls != 1 {
-		t.Fatalf("second processFile() load calls = %d, want still 1", loadCalls)
-	}
-	if markCalls != 1 {
-		t.Fatalf("mark processed calls = %d, want 1", markCalls)
+	if _, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: t.TempDir()}, "broken.txt", folder, "2024-12-01", logger); stageForFileError(err) != "file_quarantined" {
+		t.Fatalf("run with fresh LOCAL_DIR err = %v, want file_quarantined", err)
 	}
 }
-
 func copyFile(src string, dst string) error {
 	data, err := os.ReadFile(src)
 	if err != nil {

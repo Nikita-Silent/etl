@@ -25,6 +25,8 @@ type fileLoader interface {
 	LoadFileData(ctx context.Context, transactions map[string]any) error
 	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]any) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
+	GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error)
+	RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error
 	GetTransactionDetails(transactions map[string]any) []map[string]any
 }
 
@@ -601,11 +603,17 @@ func listProcessableResponseFiles(ftpClient ftp.FTPClient, responsePath string) 
 
 // processFile обрабатывает один файл из FTP
 // Возвращает количество транзакций, детальную статистику и ошибку
+// processFile скачивает, разбирает и загружает один файл ответа.
+//
+// Все состояние жизненного цикла хранится в PostgreSQL:
+//   - etl_file_load_state (пишется в той же транзакции, что и tx_*): если содержимое
+//     уже загружено, но файл не помечен на FTP (например, упал rename), повторный
+//     запуск только финализирует FTP без повторной загрузки;
+//   - etl_file_parse_failures: файлы, которые не удалось распарсить, в карантине
+//     до изменения содержимого.
 func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, filename string, folder models.KassaFolder, requestedDate string, logger *slog.Logger) (fileProcessOutcome, error) {
 	outcome := fileProcessOutcome{}
-	store := newFileLifecycleStore(cfg.LocalDir)
 
-	// Скачиваем файл с FTP
 	// Используем уникальный путь для локального файла, включая информацию о папке,
 	// чтобы избежать конфликтов при параллельной обработке файлов с одинаковыми именами из разных папок
 	remotePath := folder.ResponsePath + "/" + filename
@@ -644,48 +652,40 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	if err != nil {
 		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load durable file state: %w", err))
 	}
-
-	existingState, err := store.Load(store.key(logicalKey, contentHash))
-	if err != nil {
-		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load file lifecycle state: %w", err))
-	}
-	if existingState != nil {
-		switch existingState.Stage {
-		case fileLifecycleStagePendingFinalize:
-			logger.InfoContext(ctx, "Recovering previously loaded file by finalizing FTP state",
-				"file", filename,
-				"remote_path", remotePath,
-				"event", "file_recovery_finalize",
-			)
-			if err := finalizeFileLifecycle(ctx, ftpClient, store, existingState, logger); err != nil {
-				return outcome, newStagedFileError("file_finalize_error", err)
-			}
-			outcome.Recovered = true
-			return outcome, nil
-		case fileLifecycleStageParseFailed:
-			return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous parse failure: %s", existingState.LastError))
-		}
-	}
 	if dbState != nil && dbState.ContentHash == contentHash {
 		logger.InfoContext(ctx, "File content already loaded previously, finalizing FTP state without reload",
 			"file", filename,
 			"remote_path", remotePath,
 			"event", "file_duplicate_finalize",
 		)
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, nil, contentHash, 0)
-		if err := finalizeFileLifecycle(ctx, ftpClient, store, record.withManifest(dbState.TransactionManifest).withStage(fileLifecycleStageCompleted, ""), logger); err != nil {
+		if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 			return outcome, newStagedFileError("file_finalize_error", err)
 		}
 		outcome.Recovered = true
 		return outcome, nil
 	}
 
+	quarantined, err := loader.GetFileParseFailure(ctx, logicalKey, contentHash)
+	if err != nil {
+		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load parse failure state: %w", err))
+	}
+	if quarantined != nil {
+		return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous parse failure (attempts: %d): %s", quarantined.Attempts, quarantined.LastError))
+	}
+
 	// Парсим файл
 	transactions, header, err := parser.ParseFile(localPath, sourceFolder)
 	if err != nil {
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, nil, contentHash, 0)
-		if saveErr := store.Save(record.withStage(fileLifecycleStageParseFailed, err.Error())); saveErr != nil {
-			return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w (also failed to persist parse failure: %v)", err, saveErr))
+		failure := models.FileParseFailure{
+			LogicalKey:    logicalKey,
+			ContentHash:   contentHash,
+			RemotePath:    remotePath,
+			RequestedDate: requestedDate,
+			SourceFolder:  sourceFolder,
+			LastError:     err.Error(),
+		}
+		if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
+			return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w (also failed to persist parse failure: %v)", err, recordErr))
 		}
 		return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w", err))
 	}
@@ -705,8 +705,7 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 			"file", filename,
 			"event", "file_already_processed",
 		)
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, header, contentHash, 0)
-		if err := finalizeFileLifecycle(ctx, ftpClient, store, record, logger); err != nil {
+		if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 			return outcome, newStagedFileError("file_finalize_error", err)
 		}
 		outcome.Recovered = true
@@ -719,7 +718,6 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	if err != nil {
 		return outcome, newStagedFileError("file_manifest_error", fmt.Errorf("failed to build transaction manifest: %w", err))
 	}
-	record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, header, contentHash, transactionCount).withManifest(manifest)
 
 	logger.InfoContext(ctx, "Found transactions in file",
 		"file", filename,
@@ -769,12 +767,10 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		)
 	}
 
-	if err := store.Save(record.withStage(fileLifecycleStagePendingFinalize, "")); err != nil {
-		return outcome, newStagedFileError("file_state_save_error", fmt.Errorf("failed to persist file lifecycle state: %w", err))
-	}
-
-	// Отмечаем файл как обработанный только после успешной загрузки (или если файл пустой)
-	if err := finalizeFileLifecycle(ctx, ftpClient, store, record.withStage(fileLifecycleStagePendingFinalize, ""), logger); err != nil {
+	// Отмечаем файл как обработанный только после успешной загрузки (или если файл пустой).
+	// Если это не удастся, следующий запуск увидит тот же content_hash в
+	// etl_file_load_state и только финализирует FTP.
+	if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 		return outcome, newStagedFileError("file_finalize_error", err)
 	}
 

@@ -323,6 +323,19 @@ type FileLoadState struct {
 	UpdatedAt           time.Time          `json:"updated_at"`
 }
 
+// FileParseFailure — запись карантина для файла, который не удалось распарсить.
+type FileParseFailure struct {
+	LogicalKey    string
+	ContentHash   string
+	RemotePath    string
+	RequestedDate string
+	SourceFolder  string
+	LastError     string
+	Attempts      int
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
+}
+
 // ProcessingStats represents processing statistics
 type ProcessingStats struct {
 	StartTime          time.Time
