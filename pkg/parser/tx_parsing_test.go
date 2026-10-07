@@ -12,6 +12,7 @@ type sampleTx struct {
 	Name         string
 	Count        int64
 	Amount       float64
+	Reserved1    float64
 	Date         time.Time
 	Time         time.Time
 	SourceFolder string
@@ -66,7 +67,7 @@ func TestFillTxStructSuccess(t *testing.T) {
 func TestFillTxStructInvalidData(t *testing.T) {
 	schema := []models.TxColumnSpec{
 		{Name: "count", Kind: models.TxColumnInt64},
-		{Name: "amount", Kind: models.TxColumnFloat64},
+		{Name: "reserved_1", Kind: models.TxColumnFloat64},
 		{Name: "date", Kind: models.TxColumnDate},
 		{Name: "time", Kind: models.TxColumnTime},
 	}
@@ -80,14 +81,32 @@ func TestFillTxStructInvalidData(t *testing.T) {
 	if dest.Count != 0 {
 		t.Fatalf("Count = %d, want 0 on overflow", dest.Count)
 	}
-	if dest.Amount != 0 {
-		t.Fatalf("Amount = %v, want 0 on invalid float", dest.Amount)
+	if dest.Reserved1 != 0 {
+		t.Fatalf("Reserved1 = %v, want 0 on invalid float in reserved column", dest.Reserved1)
 	}
 	if !dest.Date.IsZero() {
 		t.Fatalf("Date = %v, want zero time", dest.Date)
 	}
 	if !dest.Time.IsZero() {
 		t.Fatalf("Time = %v, want zero time", dest.Time)
+	}
+}
+
+func TestFillTxStructRejectsInvalidDocumentedFloat(t *testing.T) {
+	schema := []models.TxColumnSpec{
+		{Name: "amount", Kind: models.TxColumnFloat64},
+	}
+	for _, raw := range []string{"bad", "1,234.56", "NaN", "1e5"} {
+		var dest sampleTx
+		err := fillTxStruct(&dest, []string{raw}, "", schema)
+		if err == nil {
+			t.Fatalf("fillTxStruct(%q) expected error, got Amount = %v", raw, dest.Amount)
+		}
+	}
+
+	var dest sampleTx
+	if err := fillTxStruct(&dest, []string{""}, "", schema); err != nil {
+		t.Fatalf("empty documented float must stay allowed: %v", err)
 	}
 }
 

@@ -118,7 +118,7 @@ func fillTxStruct(dst any, fields []string, sourceFolder string, schema []models
 			if raw != "" {
 				parsed, err := parseFloatWithComma(raw)
 				if err != nil {
-					if isStrictSchemaColumn(spec.Name) {
+					if isStrictFloatColumn(spec.Name) {
 						return fmt.Errorf("invalid float64 for %s: %q", spec.Name, raw)
 					}
 				} else {
@@ -161,6 +161,14 @@ func fillTxStruct(dst any, fields []string, sourceFolder string, schema []models
 	}
 
 	return nil
+}
+
+// isStrictFloatColumn сообщает, нужно ли отклонять строку при ошибке разбора дробного числа.
+// Все документированные дробные поля строгие: иначе невалидная сумма или
+// количество молча превращались бы в 0. Недокументированные reserved_* поля
+// остаются нестрогими.
+func isStrictFloatColumn(name string) bool {
+	return isStrictSchemaColumn(name) || !strings.HasPrefix(strings.ToLower(name), "reserved_")
 }
 
 func isStrictSchemaColumn(name string) bool {
