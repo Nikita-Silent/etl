@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -92,9 +93,8 @@ func TestOperationStatusTransitionsAreMonotonic(t *testing.T) {
 	}
 }
 
-// TestHasCompletedLoad проверяет SQL догоняющего запуска планировщика на реальной БД:
-// засчитывается только load со статусом completed за ту же дату.
-func TestHasCompletedLoad(t *testing.T) {
+// TestDatesNeedingLoad проверяет SQL sweep планировщика на реальной БД (§6 спеки).
+func TestDatesNeedingLoad(t *testing.T) {
 	if os.Getenv("SKIP_INTEGRATION_TESTS") == "true" {
 		t.Skip("Skipping integration test")
 	}
@@ -122,56 +122,59 @@ func TestHasCompletedLoad(t *testing.T) {
 	defer store.Close()
 
 	ctx := context.Background()
-	prefix := fmt.Sprintf("op_has_completed_%d_", time.Now().UnixNano())
+	prefix := fmt.Sprintf("op_dates_needing_%d_", time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM etl_operation_runs WHERE operation_id LIKE $1`, prefix+"%")
 	})
 
-	const (
-		completedDate = "2001-02-03"
-		partialDate   = "2001-02-04"
-		downloadDate  = "2001-02-05"
-		emptyDate     = "2001-02-06"
-	)
-	seed := []struct {
-		id      string
-		opType  string
-		status  operations.Status
-		forDate string
-	}{
-		{"failed", "load", operations.StatusFailed, completedDate},
-		{"completed", "load", operations.StatusCompleted, completedDate},
-		{"partial", "load", operations.StatusPartial, partialDate},
-		{"processing", "load", operations.StatusProcessing, partialDate},
-		{"download", "download", operations.StatusCompleted, downloadDate},
-	}
-	for _, r := range seed {
+	now := time.Now()
+	seq := 0
+	seed := func(opType string, status operations.Status, date string, age time.Duration) {
+		t.Helper()
+		seq++
 		if err := store.Update(ctx, operations.Record{
-			OperationID:   prefix + r.id,
-			OperationType: r.opType,
-			Status:        r.status,
-			Date:          r.forDate,
+			OperationID:   fmt.Sprintf("%s%d", prefix, seq),
+			OperationType: opType,
+			Status:        status,
+			Date:          date,
 			Component:     "integration-test",
+			StartedAt:     now.Add(-age),
+			UpdatedAt:     now.Add(-age),
 		}); err != nil {
-			t.Fatalf("seed %s: %v", r.id, err)
+			t.Fatalf("seed %s %s: %v", opType, date, err)
 		}
 	}
 
-	for _, tc := range []struct {
-		date string
-		want bool
-	}{
-		{completedDate, true},
-		{partialDate, false},
-		{downloadDate, false},
-		{emptyDate, false},
-	} {
-		got, err := store.HasCompletedLoad(ctx, tc.date)
-		if err != nil {
-			t.Fatalf("HasCompletedLoad(%s): %v", tc.date, err)
-		}
-		if got != tc.want {
-			t.Errorf("HasCompletedLoad(%s) = %v, want %v", tc.date, got, tc.want)
-		}
+	const (
+		completed        = "2001-02-01" // failed, затем completed
+		cliCompleted     = "2001-02-02" // completed только у cli_load
+		completedPartial = "2001-02-03" // completed, затем partial: completed выигрывает
+		queuedRecent     = "2001-02-04" // queued 2 ч назад: рано повторять
+		queuedOld        = "2001-02-05" // queued 4 ч назад (рестарт после queued): пора
+		manyRecent       = "2001-02-06" // 8 попыток, последняя 4 ч назад: ждём 24 ч
+		manyOld          = "2001-02-07" // 8 попыток, последняя 25 ч назад: пора
+		downloadOnly     = "2001-02-08" // download не считается загрузкой
+		empty            = "2001-02-09" // операций нет
+	)
+	seed("load", operations.StatusFailed, completed, 5*time.Hour)
+	seed("load", operations.StatusCompleted, completed, 4*time.Hour)
+	seed("cli_load", operations.StatusCompleted, cliCompleted, 30*time.Hour)
+	seed("load", operations.StatusCompleted, completedPartial, 6*time.Hour)
+	seed("load", operations.StatusPartial, completedPartial, 5*time.Hour)
+	seed("load", operations.StatusQueued, queuedRecent, 2*time.Hour)
+	seed("load", operations.StatusQueued, queuedOld, 4*time.Hour)
+	for i := range operations.SlowRetryAfter {
+		seed("load", operations.StatusFailed, manyRecent, time.Duration(4+i)*time.Hour)
+		seed("load", operations.StatusPartial, manyOld, time.Duration(25+i)*time.Hour)
+	}
+	seed("download", operations.StatusCompleted, downloadOnly, time.Hour)
+
+	got, err := store.DatesNeedingLoad(ctx, []string{empty, downloadOnly, manyOld, manyRecent, queuedOld, queuedRecent, completedPartial, cliCompleted, completed})
+	if err != nil {
+		t.Fatalf("DatesNeedingLoad(): %v", err)
+	}
+	want := []string{empty, downloadOnly, manyOld, queuedOld}
+	if !slices.Equal(got, want) {
+		t.Fatalf("DatesNeedingLoad() = %v, want %v", got, want)
 	}
 }

@@ -113,6 +113,7 @@ Host: localhost:$SERVER_PORT
 ```json
 {
   "status": "healthy",
+  "last_completed_load": "2024-12-18T06:34:10Z",
   "timestamp": "2024-12-18T12:00:00Z",
   "service": "frontol-etl-webhook",
   "checks": {
@@ -123,6 +124,9 @@ Host: localhost:$SERVER_PORT
     "ftp": {
       "status": "healthy",
       "latency_ms": 8
+    },
+    "last_load": {
+      "status": "healthy"
     },
     "queues": {
       "load_queue_size": 0,
@@ -138,7 +142,7 @@ Host: localhost:$SERVER_PORT
 
 **Response Codes:**
 - `200 OK` - сервер и его зависимости healthy
-- `503 Service Unavailable` - хотя бы одна из зависимостей (`database` или `ftp`) unhealthy, общий статус будет `degraded`
+- `503 Service Unavailable` - хотя бы одна из зависимостей (`database` или `ftp`) unhealthy, общий статус будет `degraded`; или за последние 26 ч не было успешной загрузки (`load`/`cli_load` со статусом `completed`), общий статус `stale`. Пока процесс работает меньше 26 ч, отсчёт идёт от его старта. Этот ответ — алерт для Uptime Kuma: при выключенном `SCHEDULE_TIME` и без ручных загрузок он сработает через 26 ч. Docker не перезапускает контейнер в состоянии `unhealthy`.
 
 **Примеры:**
 

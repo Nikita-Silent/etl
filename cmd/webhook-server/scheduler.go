@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/user/go-frontol-loader/pkg/logger"
+	"github.com/user/go-frontol-loader/pkg/operations"
 )
 
 var (
@@ -15,16 +16,20 @@ var (
 		t := time.NewTimer(d)
 		return t.C, t.Stop
 	}
-	hasCompletedLoadFunc = func(ctx context.Context, s *Server, date string) (bool, error) {
+	datesNeedingLoadFunc = func(ctx context.Context, s *Server, dates []string) ([]string, error) {
 		if s.opStore == nil {
-			return false, errors.New("operation registry is not configured")
+			return nil, errors.New("operation registry is not configured")
 		}
-		return s.opStore.HasCompletedLoad(ctx, date)
+		return s.opStore.DatesNeedingLoad(ctx, dates)
 	}
 )
 
-// startScheduler запускает ежедневную загрузку за вчера в SCHEDULE_TIME
-// (локальное время процесса, задается через TZ). Пустой SCHEDULE_TIME — планировщик выключен.
+// sweepWindowDays — сколько последних дат (до вчера включительно) sweep догружает сам.
+const sweepWindowDays = 7
+
+// startScheduler запускает sweep при старте, в SCHEDULE_TIME (локальное время
+// процесса, задается через TZ) и раз в operations.RetryInterval. sweep ставит в
+// очередь незагруженные даты окна. Пустой SCHEDULE_TIME — планировщик выключен.
 func (s *Server) startScheduler() error {
 	if s.config.ScheduleTime == "" {
 		s.logger.Info("Daily load scheduler disabled (SCHEDULE_TIME is empty)",
@@ -49,17 +54,16 @@ func (s *Server) startScheduler() error {
 	)
 
 	s.schedulerWg.Go(func() {
-		s.catchUpScheduledLoad(ctx, now, at.Hour(), at.Minute())
 		for {
 			current := schedulerNow()
+			s.sweep(ctx, current, at.Hour(), at.Minute())
 			next := nextScheduledRun(current, at.Hour(), at.Minute())
-			fired, stop := schedulerTimer(next.Sub(current))
+			fired, stop := schedulerTimer(min(next.Sub(current), operations.RetryInterval))
 			select {
 			case <-ctx.Done():
 				stop()
 				return
 			case <-fired:
-				s.enqueueScheduledLoad(ctx, scheduledLoadDate(next))
 			}
 		}
 	})
@@ -75,35 +79,33 @@ func nextScheduledRun(now time.Time, hour, minute int) time.Time {
 	return next
 }
 
-// scheduledLoadDate — дата загрузки для запуска в момент runAt: предыдущий день.
-func scheduledLoadDate(runAt time.Time) string {
-	return runAt.AddDate(0, 0, -1).Format("2006-01-02")
+// sweepDates — даты окна от новых к старым: от «сегодня − sweepWindowDays» до
+// «вчера», причём «вчера» только после сегодняшнего SCHEDULE_TIME.
+func sweepDates(now time.Time, hour, minute int) []string {
+	first := 1
+	if now.Before(time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())) {
+		first = 2
+	}
+	dates := make([]string, 0, sweepWindowDays)
+	for back := first; back <= sweepWindowDays; back++ {
+		dates = append(dates, time.Date(now.Year(), now.Month(), now.Day()-back, 0, 0, 0, 0, now.Location()).Format("2006-01-02"))
+	}
+	return dates
 }
 
-// catchUpScheduledLoad догоняет пропущенный сегодняшний запуск: если сервер стартовал
-// после SCHEDULE_TIME, а успешной загрузки за вчера нет, ставит ее в очередь сразу.
-func (s *Server) catchUpScheduledLoad(ctx context.Context, now time.Time, hour, minute int) {
-	todayRun := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
-	if now.Before(todayRun) {
-		return
-	}
-	date := scheduledLoadDate(todayRun)
-	done, err := hasCompletedLoadFunc(ctx, s, date)
+// sweep ставит в очередь даты окна, которые реестр операций считает незагруженными.
+func (s *Server) sweep(ctx context.Context, now time.Time, hour, minute int) {
+	due, err := datesNeedingLoadFunc(ctx, s, sweepDates(now, hour, minute))
 	if err != nil {
-		// Загрузка идемпотентна, поэтому при сомнении лучше запустить лишний раз.
-		s.logger.Warn("Failed to check previous scheduled load, running catch-up anyway",
-			"date", date,
+		s.logger.Warn("Failed to check dates needing load, next sweep will retry",
 			"error", err.Error(),
-			"event", "scheduler_catchup_check_failed",
+			"event", "scheduler_sweep_check_failed",
 		)
-	} else if done {
 		return
 	}
-	s.logger.Info("Scheduled load was missed today, running catch-up",
-		"date", date,
-		"event", "scheduler_catchup",
-	)
-	s.enqueueScheduledLoad(ctx, date)
+	for _, date := range due {
+		s.enqueueScheduledLoad(ctx, date)
+	}
 }
 
 func (s *Server) enqueueScheduledLoad(ctx context.Context, date string) {

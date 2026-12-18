@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -9,6 +11,30 @@ import (
 	"github.com/user/go-frontol-loader/pkg/ftp"
 	"github.com/user/go-frontol-loader/pkg/repository"
 )
+
+// loadStaleAfter — без успешной загрузки дольше этого /api/health отвечает 503
+// (алерт Uptime Kuma). Ежедневная загрузка плюс запас на её длительность.
+const loadStaleAfter = 26 * time.Hour
+
+var (
+	processStartedAt      = time.Now()
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		if s.opStore == nil {
+			return nil, errors.New("operation registry is not configured")
+		}
+		return s.opStore.LastCompletedLoad(ctx)
+	}
+)
+
+// loadStale: последняя успешная загрузка старше loadStaleAfter. Пока процесс
+// моложе порога, отсчёт идёт от его старта: свежий деплой не даёт ложный алерт.
+func loadStale(now, started time.Time, lastCompleted *time.Time) bool {
+	since := started
+	if lastCompleted != nil && lastCompleted.After(since) {
+		since = *lastCompleted
+	}
+	return now.Sub(since) > loadStaleAfter
+}
 
 // healthHandler обрабатывает запросы к /api/health с проверкой зависимостей.
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +65,17 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
+	lastCompleted, err := lastCompletedLoadFunc(r.Context(), s)
+	stale := err == nil && loadStale(time.Now(), processStartedAt, lastCompleted)
+	switch {
+	case err != nil:
+		checks["last_load"] = map[string]any{"status": "unknown", "error": err.Error()}
+	case stale:
+		checks["last_load"] = map[string]any{"status": "stale"}
+	default:
+		checks["last_load"] = map[string]any{"status": "healthy"}
+	}
+
 	checks["queues"] = map[string]any{
 		"load_queue_size":     s.queueManager.GetQueueSize(OperationTypeLoad),
 		"download_queue_size": s.queueManager.GetQueueSize(OperationTypeDownload),
@@ -47,16 +84,20 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		"is_shutting_down":    s.stopping.Load(),
 	}
 
+	if stale {
+		overallStatus = "stale"
+	}
 	response := map[string]any{
-		"status":           overallStatus,
-		"timestamp":        time.Now().Format(time.RFC3339),
-		"service":          "frontol-etl-webhook",
-		"checks":           checks,
-		"response_time_ms": time.Since(startTime).Milliseconds(),
+		"status":              overallStatus,
+		"last_completed_load": lastCompleted,
+		"timestamp":           time.Now().Format(time.RFC3339),
+		"service":             "frontol-etl-webhook",
+		"checks":              checks,
+		"response_time_ms":    time.Since(startTime).Milliseconds(),
 	}
 
 	statusCode := http.StatusOK
-	if overallStatus == "degraded" {
+	if overallStatus != "healthy" {
 		statusCode = http.StatusServiceUnavailable
 	}
 

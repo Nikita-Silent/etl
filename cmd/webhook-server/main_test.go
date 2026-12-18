@@ -654,3 +654,26 @@ func TestCheckAuthConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadStale(t *testing.T) {
+	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	ago := func(h int) *time.Time { t := now.Add(-time.Duration(h) * time.Hour); return &t }
+	for _, tc := range []struct {
+		name    string
+		started time.Time
+		last    *time.Time
+		want    bool
+	}{
+		{name: "completed 25h ago", started: *ago(100), last: ago(25), want: false},
+		{name: "completed 27h ago", started: *ago(100), last: ago(27), want: true},
+		{name: "fresh process, empty history", started: *ago(1), want: false},
+		{name: "old process, empty history", started: *ago(27), want: true},
+		{name: "fresh process, old load", started: *ago(1), last: ago(200), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadStale(now, tc.started, tc.last); got != tc.want {
+				t.Fatalf("loadStale() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

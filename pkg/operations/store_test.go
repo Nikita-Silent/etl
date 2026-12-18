@@ -116,33 +116,26 @@ func TestStoreUpsertGuardsTransitions(t *testing.T) {
 	}
 }
 
-func TestStoreHasCompletedLoad(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rows int
-		want bool
-	}{
-		{name: "found", rows: 1, want: true},
-		{name: "not found", rows: 0, want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			exec := &stubExecutor{rows: &stubRows{remaining: tc.rows}}
-			store := newTestStore(t, exec)
-			got, err := store.HasCompletedLoad(context.Background(), "2026-10-06")
-			if err != nil {
-				t.Fatalf("HasCompletedLoad() error = %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("HasCompletedLoad() = %v, want %v", got, tc.want)
-			}
-		})
+// Ошибка подключения при старте не отключает реестр: следующий вызов пробует снова.
+func TestStorePoolOrErrRetriesAfterOpenError(t *testing.T) {
+	buf := &bytes.Buffer{}
+	store := NewStore(&models.Config{}, logger.New(logger.Config{Output: buf, Format: "json"}))
+	exec := &stubExecutor{}
+	opens := 0
+	store.openFn = func(cfg *models.Config) (executor, error) {
+		opens++
+		if opens == 1 {
+			return nil, errors.New("db down")
+		}
+		return exec, nil
 	}
-}
-
-func TestStoreHasCompletedLoadQueryError(t *testing.T) {
-	exec := &stubExecutor{queryErr: errors.New("boom")}
-	store := newTestStore(t, exec)
-	if _, err := store.HasCompletedLoad(context.Background(), "2026-10-06"); err == nil {
-		t.Fatal("HasCompletedLoad() error = nil, want error")
+	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusQueued}); err == nil {
+		t.Fatal("first Update() error = nil, want open error")
+	}
+	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusQueued}); err != nil {
+		t.Fatalf("second Update() error = %v, want reconnect", err)
+	}
+	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusQueued}); err != nil || opens != 2 {
+		t.Fatalf("third Update() error = %v, opens = %d; want pool reused", err, opens)
 	}
 }
