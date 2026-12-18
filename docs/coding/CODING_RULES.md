@@ -1,6 +1,6 @@
 # Правила написания кода для проекта Frontol ETL
 
-**Версия Go:** 1.24+
+**Версия Go:** 1.27+
 
 Данный документ описывает стандарты и правила написания кода для обеспечения безопасности, производительности и единого стиля.
 
@@ -28,7 +28,7 @@
 │   ├── integration/        # Интеграционные тесты
 │   └── testdata/           # Тестовые данные
 ├── Dockerfile
-├── docker-compose.yml
+├── compose.yml
 ├── Makefile
 └── .golangci.yml           # Конфигурация линтера
 ```
@@ -72,7 +72,7 @@ if password == "" {
 - Все пароли, токены, ключи — только через переменные окружения
 - Использовать `.env` файлы только для локальной разработки
 - `.env` добавлен в `.gitignore`
-- В `env.example` — только примеры без реальных значений
+- В `.env.example` — только примеры без реальных значений
 - Никогда не логировать пароли и токены
 
 ### 2. Валидация входных данных
@@ -419,7 +419,7 @@ make ci
 
 1. **Unit тесты** — в файлах `*_test.go` рядом с тестируемым кодом
 2. **Интеграционные тесты** — в `tests/integration/` с build tag `integration`
-3. **Тестовые данные** — рядом с тестами или в выделенных каталогах вроде `data/` и `tests/integration/framework/fixtures.go`; не привязывайтесь к несуществующему `tests/testdata/`
+3. **Тестовые данные** — рядом с тестами или в выделенных каталогах вроде `data/`; не привязывайтесь к несуществующему `tests/testdata/`
 4. **Table-driven tests** — для множественных случаев
 5. **Бенчмарки** — для критичных по производительности функций
 
@@ -522,24 +522,7 @@ log.LogDBOperation(ctx, "insert", "transactions", rowsAffected, err)
 
 ## 🔄 Graceful Shutdown
 
-Используйте пакет `pkg/server` для HTTP сервера с graceful shutdown:
-
-```go
-import "github.com/user/go-frontol-loader/pkg/server"
-
-// Создание сервера
-srv := server.New(server.Config{
-    Port:            8080,
-    ReadTimeout:     15 * time.Second,
-    WriteTimeout:    15 * time.Second,
-    ShutdownTimeout: 30 * time.Second,
-}, handler, log)
-
-// Запуск с graceful shutdown
-if err := srv.Run(ctx); err != nil {
-    log.Error("Server error", "error", err)
-}
-```
+HTTP-сервер и graceful shutdown живут в `cmd/webhook-server/server_run.go`; `pkg/server` содержит только middleware.
 
 ### Middleware:
 
@@ -728,7 +711,7 @@ linters-settings:
 
 ```dockerfile
 # ✅ ПРАВИЛЬНО: multi-stage build
-FROM golang:1.21-alpine AS builder
+FROM golang:1.27.1-alpine3.24 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

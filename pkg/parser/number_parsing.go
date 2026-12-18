@@ -3,51 +3,53 @@ package parser
 import (
 	"fmt"
 	"strconv"
-	"strings"
 )
 
-// parseFloatWithComma parses a float string that may use comma as decimal separator.
+// parseFloatWithComma разбирает дробное число из выгрузки Frontol.
+//
+// Грамматика: [-]цифры[(,|.)цифры]. Frontol пишет дробную часть через запятую
+// (например, "123456,7", "0,500") и не использует разделители тысяч, поэтому
+// "1,000" — это 1.0, а не тысяча. Точка допускается как альтернативный
+// десятичный разделитель.
+//
+// Всё остальное отклоняется, а не обрезается молча: смешанные или повторные
+// разделители ("1,234.56", "1.234.567"), экспонента, NaN/Inf, пробелы, знак "+",
+// пустая целая или дробная часть.
 func parseFloatWithComma(s string) (float64, error) {
 	if s == "" {
-		return 0, fmt.Errorf("invalid float")
+		return 0, fmt.Errorf("invalid float: empty")
 	}
 
-	commaIndex := strings.Index(s, ",")
-	if commaIndex == -1 {
-		val, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return 0, err
-		}
-		return val, nil
-	}
-	if strings.Count(s, ",") > 1 {
-		return 0, fmt.Errorf("invalid float")
+	digits := s
+	if digits[0] == '-' {
+		digits = digits[1:]
 	}
 
-	afterComma := s[commaIndex+1:]
-	if !strings.Contains(s, ".") && len(afterComma) == 3 {
-		allDigits := true
-		for i := 0; i < len(afterComma); i++ {
-			if afterComma[i] < '0' || afterComma[i] > '9' {
-				allDigits = false
-				break
+	sepIndex := -1
+	for i := 0; i < len(digits); i++ {
+		c := digits[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c == ',' || c == '.':
+			if sepIndex != -1 {
+				return 0, fmt.Errorf("invalid float %q: more than one decimal separator", s)
 			}
+			sepIndex = i
+		default:
+			return 0, fmt.Errorf("invalid float %q: unexpected character %q", s, c)
 		}
-		if allDigits {
-			return 0, fmt.Errorf("invalid float")
-		}
+	}
+	if len(digits) == 0 || sepIndex == 0 || sepIndex == len(digits)-1 {
+		return 0, fmt.Errorf("invalid float %q: missing digits", s)
 	}
 
-	s = strings.Replace(s, ",", ".", 1)
-	if strings.Count(s, ".") > 1 {
-		parts := strings.SplitN(s, ".", 3)
-		if len(parts) >= 2 {
-			s = parts[0] + "." + parts[1]
-		}
+	normalized := []byte(s)
+	if sepIndex != -1 {
+		normalized[len(s)-len(digits)+sepIndex] = '.'
 	}
-	val, err := strconv.ParseFloat(s, 64)
+	val, err := strconv.ParseFloat(string(normalized), 64)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("invalid float %q: %w", s, err)
 	}
 	return val, nil
 }

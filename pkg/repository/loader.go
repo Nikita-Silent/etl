@@ -27,9 +27,10 @@ const (
 
 type loaderDB interface {
 	BeginTx(ctx context.Context) (pgx.Tx, error)
-	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row
-	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error
 }
 
 type retryPolicy struct {
@@ -56,25 +57,13 @@ func NewLoader(database *db.Pool) *Loader {
 	}
 }
 
-func newLoaderWithDB(database loaderDB) *Loader {
-	return &Loader{
-		db: database,
-		policy: retryPolicy{
-			maxRetries:     defaultMaxLoadRetries,
-			initialBackoff: defaultInitialRetryBackoff,
-			maxBackoff:     defaultMaxRetryBackoff,
-		},
-	}
-}
-
 // isRetryableError checks if an error is a retryable database error (deadlock, serialization failure)
 func isRetryableError(err error) bool {
 	if err == nil {
 		return false
 	}
 
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		// PostgreSQL error codes for retryable errors:
 		// 40001 - serialization_failure
 		// 40P01 - deadlock_detected
@@ -88,32 +77,29 @@ func isRetryableError(err error) bool {
 
 // LoadFileData loads all transaction data from a file into the database
 // Implements retry logic with exponential backoff for deadlock errors
-func (l *Loader) LoadFileData(ctx context.Context, transactions map[string]interface{}) error {
-	return l.loadFileData(ctx, nil, nil, transactions)
+func (l *Loader) LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error {
+	return l.loadFileData(ctx, nil, transactions)
 }
 
-func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error {
-	return l.loadFileData(ctx, fileState, staleManifest, transactions)
+// LoadFileDataWithState загружает файл и в той же транзакции сохраняет его состояние.
+// Строки, которых нет в новом файле, не удаляются: признака полноты ответа во Frontol нет.
+func (l *Loader) LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+	return l.loadFileData(ctx, fileState, transactions)
 }
 
-func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error {
+// ErrTxIDDateCollision: строка с тем же (transaction_id_unique, source_folder) уже
+// загружена за другую дату. UPSERT затёр бы её, поэтому файл не грузим.
+var ErrTxIDDateCollision = errors.New("tx_id_date_collision")
+
+func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
 	// Log all transaction types found
 	slog.DebugContext(ctx, "Transaction types found", "event", "transaction_type_scan")
-	for tableName, data := range transactions {
-		count := sliceLen(data)
-		if count > 0 {
-			slog.InfoContext(ctx, "Transaction type found",
-				"table", tableName,
-				"count", count,
-				"event", "transaction_type_count",
-			)
-		} else if count == -1 {
-			slog.WarnContext(ctx, "Unknown transaction type",
-				"table", tableName,
-				"type", fmt.Sprintf("%T", data),
-				"event", "unknown_transaction_type",
-			)
-		}
+	for _, detail := range transactions.Details() {
+		slog.InfoContext(ctx, "Transaction type found",
+			"table", detail.TableName,
+			"count", detail.Count,
+			"event", "transaction_type_count",
+		)
 	}
 
 	var lastErr error
@@ -128,17 +114,14 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 		loadErr := func() error {
 			defer func() { _ = tx.Rollback(ctx) }() // Always rollback on error
 
-			sourceFolder := ""
 			if fileState != nil {
-				sourceFolder = fileState.SourceFolder
-			}
-			if err := l.deleteStaleRows(ctx, tx, sourceFolder, staleManifest); err != nil {
-				return fmt.Errorf("failed to reconcile stale file rows: %w", err)
+				if err := checkDateCollisions(ctx, tx, fileState, transactions); err != nil {
+					return err
+				}
 			}
 
-			for _, tableName := range orderedTransactionTables(transactions) {
-				data := transactions[tableName]
-				if err := l.loadTransactionType(ctx, tx, tableName, data); err != nil {
+			for _, tableName := range transactions.Tables() {
+				if err := l.loadTransactionType(ctx, tx, tableName, transactions[tableName]); err != nil {
 					return fmt.Errorf("failed to load %s: %w", tableName, err)
 				}
 			}
@@ -176,10 +159,7 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 		}
 
 		// Calculate exponential backoff: initialBackoff * 2^attempt, capped at maxBackoff
-		backoff := l.policy.retryBackoff(attempt)
-		if backoff > l.policy.maxBackoff {
-			backoff = l.policy.maxBackoff
-		}
+		backoff := min(l.policy.retryBackoff(attempt), l.policy.maxBackoff)
 
 		slog.WarnContext(ctx, "Retryable error detected, retrying",
 			"attempt", attempt+1,
@@ -199,6 +179,32 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 	}
 
 	return fmt.Errorf("failed after %d retries: %w", l.policy.maxRetries, lastErr)
+}
+
+// TouchFileLoadState marks an unchanged file as confirmed loaded now, so
+// FolderLoadedSince sees a run that found the same content.
+func (l *Loader) TouchFileLoadState(ctx context.Context, logicalKey string) error {
+	if _, err := l.db.Exec(ctx, `UPDATE etl_file_load_state SET updated_at = NOW() WHERE logical_key = $1`, logicalKey); err != nil {
+		return fmt.Errorf("touch file load state: %w", err)
+	}
+	return nil
+}
+
+// FolderLoadedSince reports whether some file of sourceFolder was loaded for
+// requestedDate after since (by any process: webhook-server or CLI).
+// shortcut: since is app time, updated_at is DB NOW(); clock skew between hosts shifts the window by the skew, upgrade to a DB timestamp if hosts drift.
+func (l *Loader) FolderLoadedSince(ctx context.Context, sourceFolder, requestedDate string, since time.Time) (bool, error) {
+	var loaded bool
+	err := l.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM etl_file_load_state
+			WHERE source_folder = $1 AND requested_date = $2::date AND updated_at > $3
+		)
+	`, sourceFolder, requestedDate, since).Scan(&loaded)
+	if err != nil {
+		return false, fmt.Errorf("query folder load state: %w", err)
+	}
+	return loaded, nil
 }
 
 func (l *Loader) GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
@@ -225,6 +231,44 @@ func (l *Loader) GetFileLoadState(ctx context.Context, logicalKey string) (*mode
 		}
 	}
 	return &state, nil
+}
+
+// GetFileParseFailure возвращает запись карантина для конкретного содержимого файла
+// или nil, если этот файл не помещен в карантин.
+func (l *Loader) GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error) {
+	var failure models.FileParseFailure
+	err := l.db.QueryRow(ctx, `
+		SELECT logical_key, content_hash, remote_path, COALESCE(requested_date::text, ''), source_folder,
+		       last_error, attempts, first_failed_at, last_failed_at
+		FROM etl_file_parse_failures
+		WHERE logical_key = $1 AND content_hash = $2
+	`, logicalKey, contentHash).Scan(&failure.LogicalKey, &failure.ContentHash, &failure.RemotePath, &failure.RequestedDate,
+		&failure.SourceFolder, &failure.LastError, &failure.Attempts, &failure.FirstFailedAt, &failure.LastFailedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("query file parse failure: %w", err)
+	}
+	return &failure, nil
+}
+
+// RecordFileParseFailure помещает файл в карантин (или увеличивает счетчик попыток).
+func (l *Loader) RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error {
+	_, err := l.db.Exec(ctx, `
+		INSERT INTO etl_file_parse_failures (
+			logical_key, content_hash, remote_path, requested_date, source_folder, last_error
+		) VALUES ($1, $2, $3, NULLIF($4, '')::date, $5, $6)
+		ON CONFLICT (logical_key, content_hash)
+		DO UPDATE SET
+			last_error = EXCLUDED.last_error,
+			attempts = etl_file_parse_failures.attempts + 1,
+			last_failed_at = NOW()
+	`, failure.LogicalKey, failure.ContentHash, failure.RemotePath, failure.RequestedDate, failure.SourceFolder, failure.LastError)
+	if err != nil {
+		return fmt.Errorf("record file parse failure: %w", err)
+	}
+	return nil
 }
 
 func (l *Loader) upsertFileLoadState(ctx context.Context, tx pgx.Tx, fileState *models.FileLoadState) error {
@@ -258,112 +302,47 @@ func (l *Loader) upsertFileLoadState(ctx context.Context, tx pgx.Tx, fileState *
 }
 
 // loadTransactionType loads a specific transaction type
-func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+func (l *Loader) loadTransactionType(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 	if _, ok := models.TxSchemas[tableName]; !ok {
 		return fmt.Errorf("unknown transaction type: %s", tableName)
 	}
-	return l.db.LoadTxTable(ctx, tx, tableName, data)
-}
-
-// GetTransactionCount returns the total number of transactions
-func (l *Loader) GetTransactionCount(transactions map[string]interface{}) int {
-	total := 0
-	for _, data := range transactions {
-		if count := sliceLen(data); count > 0 {
-			total += count
-		}
-	}
-	return total
-}
-
-// GetTransactionDetails returns detailed statistics by transaction type
-func (l *Loader) GetTransactionDetails(transactions map[string]interface{}) []map[string]interface{} {
-	details := make([]map[string]interface{}, 0)
-	for _, tableName := range orderedTransactionTables(transactions) {
-		data := transactions[tableName]
-		count := sliceLen(data)
-		if count > 0 {
-			details = append(details, map[string]interface{}{
-				"table_name": tableName,
-				"count":      count,
-			})
-		}
-	}
-	return details
+	return l.db.LoadTxTable(ctx, tx, tableName, rows)
 }
 
 // PrintStatistics prints loading statistics using structured logging
-func (l *Loader) PrintStatistics(ctx context.Context, transactions map[string]interface{}, startTime time.Time) {
-	duration := time.Since(startTime)
-	totalCount := l.GetTransactionCount(transactions)
-
+func (l *Loader) PrintStatistics(ctx context.Context, transactions models.ParsedTransactions, startTime time.Time) {
 	slog.InfoContext(ctx, "Loading statistics",
 		"event", "loading_statistics",
-		"total_processing_time", duration.String(),
-		"total_transactions_loaded", totalCount,
+		"total_processing_time", time.Since(startTime).String(),
+		"total_transactions_loaded", transactions.Count(),
 	)
 
-	for _, tableName := range orderedTransactionTables(transactions) {
-		data := transactions[tableName]
-		count := sliceLen(data)
-		if count > 0 {
-			slog.DebugContext(ctx, "Table statistics",
-				"table", tableName,
-				"count", count,
-			)
-		}
+	for _, detail := range transactions.Details() {
+		slog.DebugContext(ctx, "Table statistics",
+			"table", detail.TableName,
+			"count", detail.Count,
+		)
 	}
-}
-func sliceLen(data interface{}) int {
-	if data == nil {
-		return 0
-	}
-	rv := reflect.ValueOf(data)
-	if rv.Kind() != reflect.Slice {
-		return -1
-	}
-	return rv.Len()
 }
 
-func orderedTransactionTables(transactions map[string]interface{}) []string {
-	tables := make([]string, 0, len(transactions))
-	for tableName, data := range transactions {
-		if sliceLen(data) == 0 {
+func checkDateCollisions(ctx context.Context, tx pgx.Tx, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+	manifest := transactions.Manifest()
+	for _, tableName := range transactions.Tables() {
+		var id int64
+		var loadedDate string
+		err := tx.QueryRow(ctx, fmt.Sprintf(`
+			SELECT transaction_id_unique, COALESCE(transaction_date::text, '')
+			FROM %s
+			WHERE source_folder = $1 AND transaction_id_unique = ANY($2)
+			  AND transaction_date IS DISTINCT FROM $3::date
+			LIMIT 1`, tableName), fileState.SourceFolder, manifest[tableName], fileState.RequestedDate).Scan(&id, &loadedDate)
+		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
-		tables = append(tables, tableName)
-	}
-	sort.Strings(tables)
-	return tables
-}
-
-func orderedManifestTables(manifest map[string][]int64) []string {
-	tables := make([]string, 0, len(manifest))
-	for tableName, ids := range manifest {
-		if len(ids) == 0 {
-			continue
+		if err != nil {
+			return fmt.Errorf("check date collisions in %s: %w", tableName, err)
 		}
-		tables = append(tables, tableName)
-	}
-	sort.Strings(tables)
-	return tables
-}
-
-func (l *Loader) deleteStaleRows(ctx context.Context, tx pgx.Tx, sourceFolder string, manifest map[string][]int64) error {
-	if sourceFolder == "" || len(manifest) == 0 {
-		return nil
-	}
-	for _, tableName := range orderedManifestTables(manifest) {
-		if _, ok := models.TxSchemas[tableName]; !ok {
-			return fmt.Errorf("unknown tx table in stale manifest: %s", tableName)
-		}
-		ids := manifest[tableName]
-		if len(ids) == 0 {
-			continue
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE source_folder = $1 AND transaction_id_unique = ANY($2)", tableName), sourceFolder, ids); err != nil {
-			return fmt.Errorf("delete stale rows from %s: %w", tableName, err)
-		}
+		return fmt.Errorf("%w: %s id %d already loaded for %s", ErrTxIDDateCollision, tableName, id, loadedDate)
 	}
 	return nil
 }
@@ -384,13 +363,13 @@ func schemaColumns(schema []models.TxColumnSpec) string {
 	return strings.Join(columns, ", ")
 }
 
-func scanTxRowInto(dst interface{}, schema []models.TxColumnSpec, values []interface{}) error {
+func scanTxRowInto(dst any, schema []models.TxColumnSpec, values []any) error {
 	if len(values) < len(schema) {
 		return fmt.Errorf("not enough values for tx row: got %d want %d", len(values), len(schema))
 	}
 
 	rv := reflect.ValueOf(dst)
-	if rv.Kind() != reflect.Ptr || rv.Elem().Kind() != reflect.Struct {
+	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("destination must be pointer to struct")
 	}
 	structVal := rv.Elem()
@@ -460,7 +439,7 @@ func scanTxRowInto(dst interface{}, schema []models.TxColumnSpec, values []inter
 	return nil
 }
 
-func buildExportRow(schema []models.TxColumnSpec, values []interface{}) (ExportRow, error) {
+func buildExportRow(schema []models.TxColumnSpec, values []any) (ExportRow, error) {
 	if len(values) < len(schema) {
 		return ExportRow{}, fmt.Errorf("not enough values for export row: got %d want %d", len(values), len(schema))
 	}
@@ -505,7 +484,7 @@ func buildExportRow(schema []models.TxColumnSpec, values []interface{}) (ExportR
 	return row, nil
 }
 
-func formatTxValue(kind models.TxColumnKind, val interface{}) string {
+func formatTxValue(kind models.TxColumnKind, val any) string {
 	if val == nil {
 		return ""
 	}
@@ -544,7 +523,7 @@ func formatTxValue(kind models.TxColumnKind, val interface{}) string {
 	}
 }
 
-func toInt64(val interface{}) (int64, bool) {
+func toInt64(val any) (int64, bool) {
 	switch v := val.(type) {
 	case int64:
 		return v, true
@@ -561,7 +540,7 @@ func toInt64(val interface{}) (int64, bool) {
 	}
 }
 
-func toFloat64(val interface{}) (float64, bool) {
+func toFloat64(val any) (float64, bool) {
 	switch v := val.(type) {
 	case float64:
 		return v, true
@@ -576,7 +555,7 @@ func toFloat64(val interface{}) (float64, bool) {
 	}
 }
 
-func toTime(val interface{}) (time.Time, bool) {
+func toTime(val any) (time.Time, bool) {
 	if val == nil {
 		return time.Time{}, false
 	}
@@ -659,16 +638,16 @@ func (l *Loader) GetAvailableCashRegisters(ctx context.Context) ([]int64, error)
 func (l *Loader) GetTransactionRegistrationsBySourceFolderAndDate(ctx context.Context, sourceFolder string, date string) ([]models.TxItemRegistration1_11, error) {
 	// Build WHERE clause based on source_folder format
 	var whereClause string
-	var args []interface{}
+	var args []any
 
 	if strings.Contains(sourceFolder, "/") {
 		// Exact match: "P13/P13" or "N22/N22_Inter"
 		whereClause = "source_folder = $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder, date}
+		args = []any{sourceFolder, date}
 	} else {
 		// Prefix match: "P13" matches "P13/P13", "P13/OtherFolder", etc.
 		whereClause = "source_folder LIKE $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder + "/%", date}
+		args = []any{sourceFolder + "/%", date}
 	}
 
 	schema := models.TxSchemas["tx_item_registration_1_11"]
@@ -757,12 +736,12 @@ func (l *Loader) GetAllTransactionsBySourceFolderAndDate(ctx context.Context, so
 
 	// Build WHERE condition and args based on source_folder format
 	var whereCondition string
-	var args []interface{}
+	var args []any
 
 	if strings.Contains(sourceFolder, "/") {
 		// Exact match: "P13/P13" or "N22/N22_Inter"
 		whereCondition = "source_folder = $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder, date}
+		args = []any{sourceFolder, date}
 		slog.DebugContext(ctx, "Using exact match for source_folder",
 			"where_condition", whereCondition,
 			"args", args,
@@ -770,7 +749,7 @@ func (l *Loader) GetAllTransactionsBySourceFolderAndDate(ctx context.Context, so
 	} else {
 		// Prefix match: "P13" matches "P13/P13", "P13/OtherFolder", etc.
 		whereCondition = "source_folder LIKE $1 AND transaction_date = $2"
-		args = []interface{}{sourceFolder + "/%", date}
+		args = []any{sourceFolder + "/%", date}
 		slog.DebugContext(ctx, "Using prefix match for source_folder",
 			"where_condition", whereCondition,
 			"args", args,

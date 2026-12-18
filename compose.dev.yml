@@ -1,0 +1,39 @@
+# Локальная разработка поверх compose.yml (Arcane этот файл не использует):
+#   docker compose -f compose.yml -f compose.dev.yml up -d --build
+# Утилиты (parser-test, send-request, clear-requests, ftp-check, clear-db):
+#   docker compose -f compose.yml -f compose.dev.yml run --rm tools ./ftp-check
+services:
+  etl:
+    environment:
+      LOG_LEVEL: debug
+      BATCH_SIZE: "10"
+      MAX_RETRIES: "1"
+      WAIT_DELAY_MINUTES: "1"
+      # В разработке разрешаем запуск без токена
+
+  tools:
+    image: frontol-etl-tools:local
+    build: { context: ., target: tools }
+    pull_policy: never
+    profiles: [cli]
+    depends_on:
+      ftp-server: { condition: service_started }
+    environment:
+      DB_HOST: ${DB_HOST:-}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:-}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_NAME: ${DB_NAME:-kassa_db}
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+      FTP_HOST: ftp-server
+      FTP_PORT: "21"
+      FTP_USER: ${FTP_USER:-frontol}
+      FTP_PASSWORD: ${FTP_PASSWORD:-}
+      FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
+      FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
+      KASSA_STRUCTURE: ${KASSA_STRUCTURE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ./data:/app/data:ro
+    command: ["sh", "-c", "ls /app"]

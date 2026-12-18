@@ -21,8 +21,8 @@ echo ""
 
 # Check if .env exists
 if [ ! -f "$ENV_FILE" ]; then
-    echo "Creating $ENV_FILE from env.example..."
-    cp env.example "$ENV_FILE"
+    echo "Creating $ENV_FILE from .env.example..."
+    cp .env.example "$ENV_FILE"
 fi
 
 # Check current PUBLICHOST

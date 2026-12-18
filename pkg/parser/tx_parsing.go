@@ -21,24 +21,15 @@ var strictSchemaColumns = map[string]struct{}{
 
 type ParsedTransaction struct {
 	Table string
-	Value interface{}
+	Value models.TxRow
 }
 
-func wrapParsed[T any](fields []string, sourceFolder string, tableName string) (ParsedTransaction, error) {
+func wrapParsed[T models.TxRow](fields []string, sourceFolder string, tableName string) (ParsedTransaction, error) {
 	val, err := parseTxModel[T](fields, sourceFolder, tableName)
 	if err != nil {
 		return ParsedTransaction{}, err
 	}
 	return ParsedTransaction{Table: tableName, Value: val}, nil
-}
-
-func appendTx[T any](table string, value interface{}, dst *[]T) error {
-	typed, ok := value.(T)
-	if !ok {
-		return fmt.Errorf("invalid value for %s: %T", table, value)
-	}
-	*dst = append(*dst, typed)
-	return nil
 }
 
 func parseTxModel[T any](fields []string, sourceFolder string, tableName string) (T, error) {
@@ -53,9 +44,9 @@ func parseTxModel[T any](fields []string, sourceFolder string, tableName string)
 	return dest, nil
 }
 
-func fillTxStruct(dst interface{}, fields []string, sourceFolder string, schema []models.TxColumnSpec) error {
+func fillTxStruct(dst any, fields []string, sourceFolder string, schema []models.TxColumnSpec) error {
 	val := reflect.ValueOf(dst)
-	if val.Kind() != reflect.Ptr {
+	if val.Kind() != reflect.Pointer {
 		return fmt.Errorf("destination must be pointer to struct")
 	}
 	if val.IsNil() {
@@ -118,7 +109,7 @@ func fillTxStruct(dst interface{}, fields []string, sourceFolder string, schema 
 			if raw != "" {
 				parsed, err := parseFloatWithComma(raw)
 				if err != nil {
-					if isStrictSchemaColumn(spec.Name) {
+					if isStrictFloatColumn(spec.Name) {
 						return fmt.Errorf("invalid float64 for %s: %q", spec.Name, raw)
 					}
 				} else {
@@ -138,7 +129,7 @@ func fillTxStruct(dst interface{}, fields []string, sourceFolder string, schema 
 					return fmt.Errorf("invalid date for %s: %q", spec.Name, raw)
 				}
 			}
-			if field.Type() != reflect.TypeOf(time.Time{}) {
+			if field.Type() != reflect.TypeFor[time.Time]() {
 				return fmt.Errorf("field %s is not time.Time", fieldName)
 			}
 			field.Set(reflect.ValueOf(parsed))
@@ -151,7 +142,7 @@ func fillTxStruct(dst interface{}, fields []string, sourceFolder string, schema 
 					return fmt.Errorf("invalid time for %s: %q", spec.Name, raw)
 				}
 			}
-			if field.Type() != reflect.TypeOf(time.Time{}) {
+			if field.Type() != reflect.TypeFor[time.Time]() {
 				return fmt.Errorf("field %s is not time.Time", fieldName)
 			}
 			field.Set(reflect.ValueOf(parsed))
@@ -161,6 +152,14 @@ func fillTxStruct(dst interface{}, fields []string, sourceFolder string, schema 
 	}
 
 	return nil
+}
+
+// isStrictFloatColumn сообщает, нужно ли отклонять строку при ошибке разбора дробного числа.
+// Все документированные дробные поля строгие: иначе невалидная сумма или
+// количество молча превращались бы в 0. Недокументированные reserved_* поля
+// остаются нестрогими.
+func isStrictFloatColumn(name string) bool {
+	return isStrictSchemaColumn(name) || !strings.HasPrefix(strings.ToLower(name), "reserved_")
 }
 
 func isStrictSchemaColumn(name string) bool {

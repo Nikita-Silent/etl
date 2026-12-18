@@ -109,7 +109,7 @@ paths:
                 value:
                   date: "2024-12-01"
               withoutDate:
-                summary: Без даты (текущая дата)
+                summary: Без даты (вчерашняя дата)
                 value: {}
       responses:
         '202':
@@ -137,6 +137,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413':
+          description: Тело запроса больше 64 КБ
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "Request body too large"
         '503':
           description: Очередь переполнена
           content:
@@ -304,7 +311,9 @@ paths:
       summary: Проверка состояния сервера
       description: |
         Health check endpoint для проверки работоспособности сервера.
-        Не требует авторизации.
+        Не требует авторизации. Отвечает 503 со статусом `stale`, если за последние
+        26 ч не было успешной загрузки (`load`/`cli_load` со статусом `completed`);
+        пока процесс работает меньше 26 ч, отсчёт идёт от его старта.
       operationId: healthCheck
       security: []
       responses:
@@ -333,7 +342,7 @@ paths:
                     is_shutting_down: false
                 response_time_ms: 19
         '503':
-          description: Одна из зависимостей unhealthy, общий статус degraded
+          description: Одна из зависимостей unhealthy (degraded), нет успешной загрузки за 26 ч (stale) или это не удалось проверить (unknown)
           content:
             application/json:
               schema:
@@ -374,7 +383,7 @@ components:
         date:
           type: string
           format: date
-          description: Дата в формате YYYY-MM-DD. Если не указана, используется текущая дата.
+          description: Дата в формате YYYY-MM-DD. Если не указана, используется вчерашняя дата. Сегодняшняя и будущие даты дают 400.
           example: "2024-12-01"
       additionalProperties: false
 
@@ -503,6 +512,13 @@ components:
           $ref: '#/components/schemas/DependencyHealthCheck'
         queues:
           $ref: '#/components/schemas/QueueHealthCheck'
+        last_load:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [healthy, stale, unknown]
+              description: unknown — свежесть не удалось проверить (детали в журнале сервера), ответ 503
 
     HealthStatus:
       type: object
@@ -516,8 +532,13 @@ components:
         status:
           type: string
           description: Статус сервера
-          enum: [healthy, degraded]
+          enum: [healthy, degraded, stale, unknown]
           example: "healthy"
+        last_completed_load:
+          type: string
+          format: date-time
+          nullable: true
+          description: Время завершения последней успешной загрузки (null, если её не было или реестр недоступен)
         timestamp:
           type: string
           format: date-time
@@ -564,6 +585,11 @@ components:
           type: string
           description: Уникальный идентификатор запроса, полученный при вызове /api/load
           example: "req_1703123456789"
+        trigger:
+          type: string
+          enum: [api, schedule]
+          description: Источник запуска — `POST /api/load` или встроенный ежедневный планировщик (`SCHEDULE_TIME`). Для запусков по расписанию `request_id` имеет вид `sched_<n>`.
+          example: "schedule"
         date:
           type: string
           format: date

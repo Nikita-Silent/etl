@@ -3,6 +3,8 @@ package migrate
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/user/go-frontol-loader/pkg/models"
 )
 
@@ -87,5 +89,23 @@ func TestMigrationFileContent(t *testing.T) {
 		if len(content) == 0 {
 			t.Errorf("Migration file %s is empty", file)
 		}
+	}
+}
+
+func TestDatabaseDSNEscapesCredentials(t *testing.T) {
+	cfg := &models.Config{
+		DBHost: "db.local", DBPort: 5432, DBUser: "etl user",
+		DBPassword: "p#ss@w/rd%?&", DBSSLMode: "require",
+	}
+	pc, err := pgconn.ParseConfig(databaseDSN(cfg, "kassa db"))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if pc.User != cfg.DBUser || pc.Password != cfg.DBPassword || pc.Database != "kassa db" ||
+		pc.Host != "db.local" || pc.Port != 5432 {
+		t.Fatalf("parsed %q/%q@%s:%d/%q", pc.User, pc.Password, pc.Host, pc.Port, pc.Database)
+	}
+	if pc.ConnectTimeout != models.DefaultDBConnectTimeout {
+		t.Fatalf("ConnectTimeout = %v, want %v", pc.ConnectTimeout, models.DefaultDBConnectTimeout)
 	}
 }

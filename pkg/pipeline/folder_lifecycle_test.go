@@ -56,7 +56,7 @@ func TestProcessFolderLoadFailsIfResponseFolderStaysNonEmpty(t *testing.T) {
 		},
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if requestSent {
 		t.Fatal("request should not be sent when response folder stays non-empty")
 	}
@@ -104,7 +104,7 @@ func TestProcessFolderLoadClassifiesEmptyResponse(t *testing.T) {
 		},
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{LocalDir: t.TempDir(), RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{LocalDir: t.TempDir(), RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if result.Detail.LastIssueStage != "empty_response" {
 		t.Fatalf("last issue stage = %q, want empty_response", result.Detail.LastIssueStage)
 	}
@@ -141,11 +141,53 @@ func TestProcessFolderLoadMarksNoResponse(t *testing.T) {
 		SendRequestToKassaFunc: func(models.KassaFolder, string) error { return nil },
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if result.Detail.Status != "no_response" {
 		t.Fatalf("status = %q, want no_response", result.Detail.Status)
 	}
 	if result.ErrorBreakdown["no_response"] != 1 {
 		t.Fatalf("error breakdown = %+v", result.ErrorBreakdown)
 	}
+}
+
+func TestProcessFolderLoadSkipsFolderLoadedByAnotherRun(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "L32", FolderName: "L32_INTER", RequestPath: "/request/L32/L32_INTER", ResponsePath: "/response/L32/L32_INTER"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	since := time.Date(2026, 3, 24, 6, 30, 0, 0, time.UTC)
+	ftpTouched := false
+	mock := &ftpclient.MockClient{
+		ListFilesFunc: func(string) ([]*ftplib.Entry, error) {
+			ftpTouched = true
+			return nil, nil
+		},
+	}
+	var gotFolder, gotDate string
+	var gotSince time.Time
+	loader := &mockFileLoader{folderLoadedSince: func(_ context.Context, sourceFolder, date string, s time.Time) (bool, error) {
+		gotFolder, gotDate, gotSince = sourceFolder, date, s
+		return true, nil
+	}}
+
+	ctx := WithSkipFoldersLoadedSince(context.Background(), since)
+	result := processFolderLoad(ctx, mock, loader, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	if result.Detail.Status != "already_loaded" || len(result.ErrorBreakdown) != 0 {
+		t.Fatalf("status = %q, errors = %+v", result.Detail.Status, result.ErrorBreakdown)
+	}
+	if ftpTouched {
+		t.Fatal("FTP must not be touched for a folder loaded by another run")
+	}
+	if gotFolder != "L32/L32_INTER" || gotDate != "2026-03-23" || !gotSince.Equal(since) {
+		t.Fatalf("checked %q %q %v", gotFolder, gotDate, gotSince)
+	}
+}
+
+func TestProcessFolderLoadWithoutSkipOptionDoesNotRecheck(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "L32", FolderName: "L32_INTER", RequestPath: "/request/L32/L32_INTER", ResponsePath: "/response/L32/L32_INTER"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	loader := &mockFileLoader{folderLoadedSince: func(context.Context, string, string, time.Time) (bool, error) {
+		t.Fatal("manual runs must not skip folders")
+		return true, nil
+	}}
+	mock := &ftpclient.MockClient{ListFilesFunc: func(string) ([]*ftplib.Entry, error) { return nil, nil }}
+	_ = processFolderLoad(context.Background(), mock, loader, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 }

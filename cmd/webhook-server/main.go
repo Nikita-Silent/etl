@@ -2,18 +2,26 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
+	_ "time/tzdata" // TZ работает и в образе без системной базы часовых поясов
 
 	"github.com/user/go-frontol-loader/pkg/config"
 	"github.com/user/go-frontol-loader/pkg/logger"
+	"github.com/user/go-frontol-loader/pkg/migrate"
+	"github.com/user/go-frontol-loader/pkg/models"
 	"github.com/user/go-frontol-loader/pkg/operations"
 	"github.com/user/go-frontol-loader/pkg/validation"
 )
+
+// maxLoadRequestBodyBytes ограничивает размер тела POST /api/load.
+// Тело содержит только {"date": "YYYY-MM-DD"}, поэтому 64 КБ с большим запасом.
+const maxLoadRequestBodyBytes = 64 << 10
 
 // WebhookRequest представляет запрос к webhook
 type WebhookRequest struct {
@@ -50,8 +58,18 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	logAPIRequestReceived(ctx, log, audit)
 
-	// Читаем тело запроса
+	// Читаем тело запроса с ограничением размера, чтобы большой запрос не исчерпал память
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoadRequestBodyBytes)
 	body, err := io.ReadAll(r.Body)
+	if maxErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		log.WarnContext(ctx, "Request body too large",
+			"limit_bytes", maxErr.Limit,
+			"event", "request_body_too_large",
+		)
+		logAPIRequestRejected(ctx, log, audit, http.StatusRequestEntityTooLarge, "request_body_too_large")
+		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "Error reading request body",
 			"error", err.Error(),
@@ -83,9 +101,12 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Валидируем дату используя validation framework
+	// Сегодняшнюю дату не грузим: до закрытия смены ответ неполный, а строки,
+	// которые касса потом уберёт, остались бы в БД (удалений при перезаливке нет).
+	today := time.Now().Format("2006-01-02")
 	date := req.Date
 	if date == "" {
-		date = time.Now().Format("2006-01-02")
+		date = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	} else {
 		// Создаем композитный валидатор для даты
 		dateValidator := validation.NewComposite(
@@ -103,6 +124,11 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("Invalid date: %v", err), http.StatusBadRequest)
 			return
 		}
+		if date >= today {
+			logAPIRequestRejected(ctx, log, audit, http.StatusBadRequest, "invalid_date", "date", date)
+			http.Error(w, "Invalid date: date must be before today", http.StatusBadRequest)
+			return
+		}
 	}
 
 	// Добавляем запрос в очередь для типа операции "load"
@@ -111,25 +137,12 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		OperationID:   operationID,
 		Date:          date,
 		OperationType: OperationTypeLoad,
+		Trigger:       TriggerAPI,
 		Logger:        log,
 		CreatedAt:     time.Now(),
 	}
 
-	if err := s.enqueue(queueItem); err != nil {
-		now := time.Now()
-		s.trackOperation(ctx, operations.Record{
-			OperationID:   operationID,
-			RequestID:     requestID,
-			OperationType: string(OperationTypeLoad),
-			Status:        operations.StatusFailed,
-			Date:          date,
-			Component:     "webhook-server",
-			StartedAt:     queueItem.CreatedAt,
-			UpdatedAt:     now,
-			FinishedAt:    &now,
-			ErrorMessage:  err.Error(),
-			FailedStage:   "enqueue",
-		})
+	if err := s.enqueueLoad(ctx, queueItem); err != nil {
 		log.ErrorContext(ctx, "Failed to enqueue request",
 			"error", err.Error(),
 			"operation_type", OperationTypeLoad,
@@ -145,16 +158,6 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Service unavailable: queue is full", http.StatusServiceUnavailable)
 		return
 	}
-	s.trackOperation(ctx, operations.Record{
-		OperationID:   operationID,
-		RequestID:     requestID,
-		OperationType: string(OperationTypeLoad),
-		Status:        operations.StatusQueued,
-		Date:          date,
-		Component:     "webhook-server",
-		StartedAt:     queueItem.CreatedAt,
-		UpdatedAt:     time.Now(),
-	})
 
 	// Отвечаем клиенту немедленно
 	response := WebhookResponse{
@@ -176,7 +179,7 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Request added to operation queue",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"operation_type", OperationTypeLoad,
 		"date", date,
 		"queue_size_for_operation", s.queueManager.GetQueueSize(OperationTypeLoad),
@@ -243,7 +246,7 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Download request received",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"source_folder", sourceFolder,
 		"date", date,
 		"event", "download_request",
@@ -289,7 +292,7 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Starting synchronous download request",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"operation_id", operationID,
 		"date", date,
 		"source_folder", sourceFolder,
@@ -346,14 +349,23 @@ func main() {
 		Output:  os.Stdout,
 		Backend: os.Getenv("LOG_BACKEND"),
 	})
-	defer func() { _ = defaultLogger.Close() }()
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Загружаем конфигурацию
-	cfg, err := config.LoadConfig()
+	cfg, err := config.LoadConfig("WEBHOOK_BEARER_TOKEN", "BIND_ADDRESS")
 	if err != nil {
 		slog.Error("Failed to load configuration",
 			"error", err.Error(),
+		)
+		os.Exit(1)
+	}
+
+	// Миграции при старте: отдельного контейнера migrate нет. Конкурентный запуск
+	// защищён блокировкой golang-migrate; при ошибке выходим, Docker перезапустит.
+	if err := migrateUp(cfg); err != nil {
+		slog.Error("Database migrations failed",
+			"error", err.Error(),
+			"event", "migrations_failed",
 		)
 		os.Exit(1)
 	}
@@ -366,4 +378,22 @@ func main() {
 		)
 		os.Exit(1)
 	}
+}
+
+func migrateUp(cfg *models.Config) error {
+	m, err := migrate.NewMigrator(cfg)
+	if err != nil {
+		return err
+	}
+	if err := m.Up(); err != nil {
+		_ = m.Close()
+		return err
+	}
+	status := m.GetStatus()
+	slog.Info("Database migrations applied",
+		"version", status.Version,
+		"dirty", status.Dirty,
+		"event", "migrations_applied",
+	)
+	return m.Close()
 }

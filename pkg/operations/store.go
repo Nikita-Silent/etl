@@ -25,11 +25,25 @@ const (
 	StatusFailed          Status = "failed"
 	StatusTimeoutReported Status = "timeout_reported"
 	StatusAbandoned       Status = "abandoned"
+	StatusSkipped         Status = "skipped"
 )
+
+const terminalStatusRank = 4
+
+// statusRankSQL — ранг статуса для выражения column: started < queued < processing < timeout_reported < терминальные. Статус не понижается.
+func statusRankSQL(column string) string {
+	return fmt.Sprintf(`(CASE %s WHEN '%s' THEN 0 WHEN '%s' THEN 1 WHEN '%s' THEN 2 WHEN '%s' THEN 3 ELSE %d END)`,
+		column, StatusStarted, StatusQueued, StatusProcessing, StatusTimeoutReported, terminalStatusRank)
+}
+
+var upsertTransitionGuard = fmt.Sprintf(`
+		WHERE %[1]s > %[2]s
+		   OR (EXCLUDED.status = etl_operation_runs.status AND %[2]s < %[3]d)`,
+	statusRankSQL("EXCLUDED.status"), statusRankSQL("etl_operation_runs.status"), terminalStatusRank)
 
 type executor interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Close()
 }
 
@@ -40,10 +54,9 @@ type Store struct {
 	log        *logger.Logger
 	instanceID string
 
-	once    sync.Once
-	pool    executor
-	poolErr error
-	openFn  opener
+	mu     sync.Mutex
+	pool   executor
+	openFn opener
 }
 
 type Record struct {
@@ -79,10 +92,14 @@ func NewStore(cfg *models.Config, log *logger.Logger) *Store {
 }
 
 func (s *Store) Close() {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return
 	}
-	s.pool.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pool != nil {
+		s.pool.Close()
+	}
 }
 
 func (s *Store) Start(ctx context.Context, record Record) error {
@@ -140,20 +157,122 @@ func (s *Store) RecoverStale(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-func (s *Store) poolOrErr() (executor, error) {
-	s.once.Do(func() {
-		s.pool, s.poolErr = s.openFn(s.cfg)
-		if s.poolErr != nil {
-			s.log.Warn("Operation registry disabled: failed to open database connection",
-				"error", s.poolErr.Error(),
-				"event", "operation_registry_disabled",
-			)
-		}
-	})
-	if s.poolErr != nil {
-		return nil, s.poolErr
+// Повторы незавершённых загрузок (§6 спеки): дата повторяется раз в
+// RetryInterval, после SlowRetryAfter попыток — раз в SlowRetryInterval.
+const (
+	RetryInterval     = 3 * time.Hour
+	SlowRetryAfter    = 8
+	SlowRetryInterval = 24 * time.Hour
+)
+
+// DatesNeedingLoad возвращает из dates (в том же порядке) даты, которые пора
+// загрузить: по дате нет completed-операции load/cli_load, и последняя попытка
+// load (в любом статусе) была достаточно давно или её не было вовсе.
+func (s *Store) DatesNeedingLoad(ctx context.Context, dates []string) ([]string, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return nil, err
 	}
-	return s.pool, nil
+	rows, err := pool.Query(ctx, `
+		SELECT t.d
+		FROM unnest($1::text[]) WITH ORDINALITY AS t(d, ord)
+		CROSS JOIN LATERAL (
+			SELECT count(*) FILTER (WHERE operation_type = 'load') AS attempts,
+			       max(started_at) FILTER (WHERE operation_type = 'load') AS last_started,
+			       COALESCE(bool_or(status = $2), FALSE) AS completed
+			FROM etl_operation_runs
+			WHERE date = t.d AND operation_type IN ('load', 'cli_load')
+		) a
+		WHERE NOT a.completed
+		  AND (a.last_started IS NULL
+		       OR a.last_started < now() - CASE WHEN a.attempts < $3 THEN $4::interval ELSE $5::interval END)
+		ORDER BY t.ord
+	`, dates, StatusCompleted, SlowRetryAfter, RetryInterval, SlowRetryInterval)
+	if err != nil {
+		return nil, fmt.Errorf("query dates needing load: %w", err)
+	}
+	defer rows.Close()
+	var due []string
+	for rows.Next() {
+		var date string
+		if err := rows.Scan(&date); err != nil {
+			return nil, fmt.Errorf("scan date needing load: %w", err)
+		}
+		due = append(due, date)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate dates needing load: %w", err)
+	}
+	return due, nil
+}
+
+// LoadCompleted сообщает, есть ли по дате успешная загрузка (load или cli_load).
+func (s *Store) LoadCompleted(ctx context.Context, date string) (bool, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return false, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT 1 FROM etl_operation_runs
+		WHERE date = $1 AND operation_type IN ('load', 'cli_load') AND status = $2
+		LIMIT 1
+	`, date, StatusCompleted)
+	if err != nil {
+		return false, fmt.Errorf("query completed load: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate completed load: %w", err)
+	}
+	return found, nil
+}
+
+// LastCompletedLoad возвращает время завершения последней успешной загрузки
+// (load или cli_load) или nil, если такой не было.
+func (s *Store) LastCompletedLoad(ctx context.Context) (*time.Time, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT max(finished_at) FROM etl_operation_runs
+		WHERE operation_type IN ('load', 'cli_load') AND status = $1
+	`, StatusCompleted)
+	if err != nil {
+		return nil, fmt.Errorf("query last completed load: %w", err)
+	}
+	defer rows.Close()
+	var last *time.Time
+	if rows.Next() {
+		if err := rows.Scan(&last); err != nil {
+			return nil, fmt.Errorf("scan last completed load: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate last completed load: %w", err)
+	}
+	return last, nil
+}
+
+// poolOrErr открывает пул при первом успешном вызове. Ошибку не запоминает:
+// временная недоступность БД при старте не отключает реестр до рестарта.
+func (s *Store) poolOrErr() (executor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pool != nil {
+		return s.pool, nil
+	}
+	pool, err := s.openFn(s.cfg)
+	if err != nil {
+		s.log.Warn("Operation registry unavailable: failed to open database connection",
+			"error", err.Error(),
+			"event", "operation_registry_unavailable",
+		)
+		return nil, err
+	}
+	s.pool = pool
+	return pool, nil
 }
 
 func (s *Store) upsert(ctx context.Context, record Record) error {
@@ -199,7 +318,7 @@ func (s *Store) upsert(ctx context.Context, record Record) error {
 			failed_stage = COALESCE(NULLIF(EXCLUDED.failed_stage, ''), etl_operation_runs.failed_stage),
 			timeout_report_sent = etl_operation_runs.timeout_report_sent OR EXCLUDED.timeout_report_sent,
 			crash_suspected = EXCLUDED.crash_suspected
-	`,
+	`+upsertTransitionGuard,
 		record.OperationID,
 		record.RequestID,
 		record.OperationType,

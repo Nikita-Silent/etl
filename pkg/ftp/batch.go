@@ -20,9 +20,9 @@ func FilterUnprocessedFiles(allFiles []*ftp.Entry) []*ftp.Entry {
 
 	// First pass: identify all .processed files
 	for _, file := range allFiles {
-		if strings.HasSuffix(file.Name, ".processed") {
+		if before, ok := strings.CutSuffix(file.Name, ".processed"); ok {
 			// Remove .processed extension to get original filename
-			originalName := strings.TrimSuffix(file.Name, ".processed")
+			originalName := before
 			processedSet[originalName] = true
 		}
 	}
@@ -61,24 +61,4 @@ func FilterFilesByName(files []*ftp.Entry, excludeNames ...string) []*ftp.Entry 
 	}
 
 	return filtered
-}
-
-// GetProcessedFileNames extracts names of files that have been processed
-// Returns a map for O(1) lookup
-func GetProcessedFileNames(allFiles []*ftp.Entry) map[string]bool {
-	processedSet := make(map[string]bool)
-
-	for _, file := range allFiles {
-		if strings.HasSuffix(file.Name, ".processed") {
-			originalName := strings.TrimSuffix(file.Name, ".processed")
-			processedSet[originalName] = true
-		}
-	}
-
-	return processedSet
-}
-
-// IsFileInProcessedSet checks if a file name is in the processed set
-func IsFileInProcessedSet(fileName string, processedSet map[string]bool) bool {
-	return processedSet[fileName]
 }

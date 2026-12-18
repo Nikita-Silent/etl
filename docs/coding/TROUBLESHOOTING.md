@@ -40,7 +40,7 @@ echo $FTP_HOST
 echo $FTP_PORT
 
 # Проверить логи FTP сервера
-docker-compose logs ftp-server
+docker compose logs ftp-server
 
 # Для Docker: проверить passive mode
 # См. раздел ниже "Настройка passive mode"
@@ -48,17 +48,16 @@ docker-compose logs ftp-server
 
 **Настройка passive mode:**
 
-```yaml
-# docker-compose.yml
-ftp-server:
-  environment:
-    - PUBLICHOST=localhost  # или внешний IP
-    - PASV_MIN_PORT=21100
-    - PASV_MAX_PORT=21110
-  ports:
-    - "${FTP_PORT}:${FTP_PORT}"
-    - "${PASV_MIN_PORT}-${PASV_MAX_PORT}:${PASV_MIN_PORT}-${PASV_MAX_PORT}"
+В `.env` (порты в `compose.yml` берутся отсюда же и публикуются один в один):
+
+```bash
+BIND_ADDRESS=192.168.1.10   # IP хоста в подсети касс
+PUBLICHOST=192.168.1.10     # его FTP сообщает кассе в ответе на PASV
+PASV_MIN_PORT=30000
+PASV_MAX_PORT=30009
 ```
+
+Касса подключается, но LIST/RETR зависают — `PUBLICHOST` не тот адрес, по которому касса видит хост, или пассивный диапазон закрыт фаерволом. Проверка PASV снаружи — в DEPLOYMENT.md, «Первый запуск».
 
 ---
 
@@ -76,10 +75,10 @@ ERROR: failed to connect to database: FATAL: password authentication failed
 psql -h postgres.example.com -U frontol_user -d kassa_db
 
 # Проверить переменные окружения
-docker-compose config | grep DB_
+docker compose config | grep DB_
 
 # Проверить, что БД запущена
-docker-compose ps postgres
+docker compose ps postgres
 # или
 systemctl status postgresql
 
@@ -91,10 +90,10 @@ cat .env | grep DB_PASSWORD
 
 ```bash
 # Перезапустить PostgreSQL
-docker-compose restart postgres
+docker compose restart postgres
 
 # Проверить логи
-docker-compose logs postgres
+docker compose logs postgres
 ```
 
 ---
@@ -111,7 +110,7 @@ curl http://localhost:$SERVER_PORT/api/health
 
 ```bash
 # Проверить, запущен ли webhook-server
-docker-compose ps webhook-server
+docker compose ps etl
 # или
 systemctl status frontol-webhook
 
@@ -121,12 +120,12 @@ netstat -tulpn | grep $SERVER_PORT
 ss -tulpn | grep $SERVER_PORT
 
 # Проверить логи
-docker-compose logs webhook-server
+docker compose logs etl
 # или
 journalctl -u frontol-webhook -f
 
 # Перезапустить сервис
-docker-compose restart webhook-server
+docker compose restart etl
 # или
 systemctl restart frontol-webhook
 ```
@@ -153,9 +152,9 @@ make migrate-force V=3
 make migrate-up
 
 # Если используется Docker Compose:
-docker-compose run --rm migrate -path=/migrations -database="$DB_DSN" version
-docker-compose run --rm migrate -path=/migrations -database="$DB_DSN" force 3
-docker-compose run --rm migrate -path=/migrations -database="$DB_DSN" up
+docker compose run --rm --no-deps etl ./migrate version
+docker compose run --rm --no-deps etl ./migrate force 3
+docker compose run --rm --no-deps etl ./migrate up
 ```
 
 ---
@@ -174,15 +173,15 @@ ERROR: failed to parse file: invalid transaction type
 cat /path/to/file.txt | head -10
 
 # Запустить parser-test для отладки
-docker-compose run --rm parser-test ./parser-test /path/to/file.txt
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./parser-test /path/to/file.txt
 
 # Проверить логи ETL
-docker-compose logs -f webhook-server | grep ERROR
+docker compose logs -f etl | grep ERROR
 
 # Увеличить уровень логирования
 # В .env:
 LOG_LEVEL=debug
-docker-compose restart webhook-server
+docker compose restart etl
 ```
 
 ---
@@ -212,26 +211,17 @@ make migrate-up
 
 ### 7. Переменная окружения не подставляется
 
-**Проблема:**
+**Проблема:** контейнер `etl` или `ftp-server` сразу выходит:
 ```
-Warning: The "PUBLICHOST" variable is not set. Defaulting to a blank string.
+missing required environment variables: PUBLICHOST, BIND_ADDRESS
 ```
 
-**Решение:**
+**Решение:** `compose.yml` подставляет пустые значения без предупреждений, обязательные проверяет приложение. Задать перечисленные переменные в `.env` (или Environment проекта в Arcane) и перезапустить:
 
 ```bash
-# Проверить .env файл
-cat .env | grep PUBLICHOST
-
-# Если переменной нет, добавить:
-echo "PUBLICHOST=localhost" >> .env
-
-# Перезапустить Docker Compose
-docker-compose down
-docker-compose up -d
-
-# Проверить, что переменная подставилась
-docker-compose config | grep PUBLICHOST
+grep -E '^(BIND_ADDRESS|PUBLICHOST)=' .env
+docker compose up -d
+docker compose config | grep -E 'BIND_ADDRESS|PUBLICHOST'   # значения подставились
 ```
 
 ---
@@ -274,12 +264,12 @@ make migrate-up
 
 ```bash
 # Проверить логи всех сервисов
-docker-compose logs
+docker compose logs
 
 # Очистить всё и пересоздать
-docker-compose down -v  # ВНИМАНИЕ: удаляет volumes!
-docker-compose build --no-cache
-docker-compose up -d
+docker compose down -v  # ВНИМАНИЕ: удаляет volumes!
+docker compose build --no-cache
+docker compose up -d
 
 # Проверить использование ресурсов
 docker stats
@@ -292,10 +282,10 @@ docker stats
 docker system prune -a
 
 # Пересобрать без кэша
-docker-compose build --no-cache
+docker compose build --no-cache
 
 # Проверить Dockerfile
-docker-compose config
+docker compose config
 ```
 
 ### Недостаточно памяти
@@ -304,7 +294,7 @@ docker-compose config
 # Проверить использование памяти
 docker stats
 
-# Увеличить лимиты в docker-compose.yml
+# Увеличить лимиты в compose.yml
 deploy:
   resources:
     limits:
@@ -371,23 +361,23 @@ DB_MAX_CONNS=10
 
 ```bash
 # Проверить FTP init container
-docker-compose logs ftp-init
+docker compose logs ftp-init
 
 # Проверить права доступа
-docker-compose exec ftp-server ls -la /home/vsftpd/
+docker compose exec ftp-server ls -la /home/vsftpd/
 
 # Пересоздать структуру вручную
-docker-compose run --rm ftp-init
+docker compose run --rm ftp-init
 ```
 
 ### Файлы не скачиваются
 
 ```bash
 # Проверить список файлов на FTP
-docker-compose exec ftp-server ls -la /home/vsftpd/frontol/response/
+docker compose exec ftp-server ls -la /home/vsftpd/frontol/response/
 
 # Проверить FTP логи
-docker-compose logs ftp-server | grep RETR
+docker compose logs ftp-server | grep RETR
 
 # Тест подключения
 ftp localhost
@@ -435,7 +425,7 @@ WAIT_DELAY_MINUTES=5  # Вместо 1
 REQUEST_TIMEOUT_SECONDS=300  # 5 минут
 
 # Перезапустить сервис
-docker-compose restart webhook-server
+docker compose restart etl
 ```
 
 ---
@@ -446,13 +436,13 @@ docker-compose restart webhook-server
 
 ```bash
 # Проверить, что файлы есть на FTP
-docker-compose exec ftp-server ls -la /home/vsftpd/frontol/response/
+docker compose exec ftp-server ls -la /home/vsftpd/frontol/response/
 
 # Запустить ETL вручную с debug
-LOG_LEVEL=debug docker-compose run --rm loader ./frontol-loader 2024-12-18
+LOG_LEVEL=debug docker compose exec etl ./frontol-loader 2024-12-18
 
 # Проверить логи
-docker-compose logs -f webhook-server | grep "file processed"
+docker compose logs -f etl | grep "file processed"
 ```
 
 ### Partial data loaded
@@ -489,11 +479,11 @@ echo "=== System Check ==="
 # 1. Docker
 echo "Docker:"
 docker --version
-docker-compose --version
+docker compose --version
 
 # 2. Services
 echo "Services:"
-docker-compose ps
+docker compose ps
 
 # 3. Health checks
 echo "Webhook Health:"
@@ -517,7 +507,7 @@ free -h
 
 # 8. Logs (last 10 errors)
 echo "Recent errors:"
-docker-compose logs --tail=100 | grep ERROR
+docker compose logs --tail=100 | grep ERROR
 ```
 
 ### Сбор диагностической информации
@@ -528,16 +518,16 @@ DIAG_DIR="./diagnostics_$(date +%Y%m%d_%H%M%S)"
 mkdir -p $DIAG_DIR
 
 # Конфигурация
-docker-compose config > $DIAG_DIR/docker-compose-config.yml
+docker compose config > $DIAG_DIR/docker-compose-config.yml
 cat .env > $DIAG_DIR/env.txt
 
 # Логи
-docker-compose logs > $DIAG_DIR/all-logs.txt
-docker-compose logs webhook-server > $DIAG_DIR/webhook-logs.txt
-docker-compose logs postgres > $DIAG_DIR/postgres-logs.txt
+docker compose logs > $DIAG_DIR/all-logs.txt
+docker compose logs etl > $DIAG_DIR/webhook-logs.txt
+docker compose logs postgres > $DIAG_DIR/postgres-logs.txt
 
 # Статус
-docker-compose ps > $DIAG_DIR/services-status.txt
+docker compose ps > $DIAG_DIR/services-status.txt
 docker stats --no-stream > $DIAG_DIR/docker-stats.txt
 
 # База данных

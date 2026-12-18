@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
-	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,11 +21,22 @@ import (
 )
 
 type fileLoader interface {
-	GetTransactionCount(transactions map[string]interface{}) int
-	LoadFileData(ctx context.Context, transactions map[string]interface{}) error
-	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions map[string]interface{}) error
+	LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error
+	LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
-	GetTransactionDetails(transactions map[string]interface{}) []map[string]interface{}
+	FolderLoadedSince(ctx context.Context, sourceFolder, requestedDate string, since time.Time) (bool, error)
+	TouchFileLoadState(ctx context.Context, logicalKey string) error
+	GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error)
+	RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error
+}
+
+type skipLoadedSinceKey struct{}
+
+// WithSkipFoldersLoadedSince makes Run skip a folder that another run (CLI or
+// webhook) loaded for the same date after since. Checked under the folder lock,
+// so a scheduled run waiting on that lock does not re-request a loaded date.
+func WithSkipFoldersLoadedSince(ctx context.Context, since time.Time) context.Context {
+	return context.WithValue(ctx, skipLoadedSinceKey{}, since)
 }
 
 type PipelineStatus string
@@ -37,7 +49,7 @@ const (
 
 const maxErrorSamples = 5
 
-var processFilesFromFTPFunc func(context.Context, ftp.FTPClient, fileLoader, *models.Config, string, *slog.Logger) (*ProcessingStats, error) = processFilesFromFTP
+var processFilesFromFTPFunc func(context.Context, ftp.FTPClient, fileLoader, folderLocker, *models.Config, string, *slog.Logger) (*ProcessingStats, error) = processFilesFromFTP
 
 type PipelineIssueSample struct {
 	Stage string `json:"stage"`
@@ -64,6 +76,7 @@ type KassaProcessingStats struct {
 	FilesProcessed   int    `json:"files_processed"`
 	FilesSkipped     int    `json:"files_skipped"`
 	FilesRecovered   int    `json:"files_recovered,omitempty"`
+	FilesEmpty       int    `json:"files_empty,omitempty"`
 	FilesFailed      int    `json:"files_failed,omitempty"`
 	DeletedRequests  int    `json:"deleted_requests,omitempty"`
 	DeletedResponses int    `json:"deleted_responses,omitempty"`
@@ -82,6 +95,7 @@ type PipelineResult struct {
 	FilesProcessed     int                    `json:"files_processed"`
 	FilesSkipped       int                    `json:"files_skipped"`
 	FilesRecovered     int                    `json:"files_recovered,omitempty"`
+	FilesEmpty         int                    `json:"files_empty,omitempty"` // ответы из одной шапки: день без продаж
 	TransactionsLoaded int                    `json:"transactions_loaded"`
 	Errors             int                    `json:"errors"`
 	Success            bool                   `json:"success"`
@@ -103,11 +117,10 @@ func Run(ctx context.Context, logger *slog.Logger, cfg *models.Config, date stri
 	defer finalizeResult(result)
 
 	logger.InfoContext(ctx, "Starting ETL pipeline",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"kassa_count", len(cfg.KassaStructure),
 		"ftp_pool_size", cfg.FTPPoolSize,
-		"worker_pool_size", cfg.WorkerPoolSize,
 		"event", "etl_start",
 	)
 
@@ -145,11 +158,14 @@ func Run(ctx context.Context, logger *slog.Logger, cfg *models.Config, date stri
 	// Инициализация загрузчика
 	loader := repository.NewLoader(database)
 
-	return runWithClients(ctx, logger, cfg, date, ftpClient, loader, result)
+	// Блокировка папок между процессами (webhook-server, CLI loader) через PostgreSQL
+	locker := newPgFolderLocker(defaultFolderLocks, database.ConnectDedicated)
+
+	return runWithClients(ctx, logger, cfg, date, ftpClient, loader, locker, result)
 
 }
 
-func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config, date string, ftpClient ftp.FTPClient, loader fileLoader, result *PipelineResult) (*PipelineResult, error) {
+func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config, date string, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, result *PipelineResult) (*PipelineResult, error) {
 	issues := newIssueCollector()
 
 	// Шаг 1: Координация загрузки по каждой папке отдельно.
@@ -162,7 +178,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		"kassa_structure", fmt.Sprintf("%v", cfg.KassaStructure),
 	)
 
-	stats, err := processFilesFromFTPFunc(ctx, ftpClient, loader, cfg, date, logger)
+	stats, err := processFilesFromFTPFunc(ctx, ftpClient, loader, locker, cfg, date, logger)
 	if err != nil {
 		result.ErrorMessage = fmt.Sprintf("Failed to process files from FTP: %v", err)
 		issues.Merge(stats)
@@ -180,6 +196,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 	result.FilesProcessed = stats.FilesProcessed
 	result.FilesSkipped = stats.FilesSkipped
 	result.FilesRecovered = stats.FilesRecovered
+	result.FilesEmpty = stats.FilesEmpty
 	result.TransactionsLoaded = stats.TransactionsLoaded
 	issues.Merge(stats)
 	result.Errors = issues.Total()
@@ -201,12 +218,13 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		message = "ETL pipeline completed with recoverable errors"
 	}
 	logMethod(ctx, message,
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"status", result.Status,
 		"files_processed", result.FilesProcessed,
 		"files_skipped", result.FilesSkipped,
 		"files_recovered", result.FilesRecovered,
+		"files_empty", result.FilesEmpty,
 		"transactions_loaded", result.TransactionsLoaded,
 		"errors", result.Errors,
 		"kassa_details", result.KassaDetails,
@@ -214,13 +232,14 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 	)
 	durationMs := time.Since(result.StartTime).Milliseconds()
 	logger.InfoContext(ctx, "ETL run summary",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"status", result.Status,
 		"duration_ms", durationMs,
 		"files_processed", result.FilesProcessed,
 		"files_skipped", result.FilesSkipped,
 		"files_recovered", result.FilesRecovered,
+		"files_empty", result.FilesEmpty,
 		"transactions_loaded", result.TransactionsLoaded,
 		"errors", result.Errors,
 		"kassa_count", len(result.KassaDetails),
@@ -231,7 +250,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 			continue
 		}
 		logger.InfoContext(ctx, "ETL kassa summary",
-			"log_kind", "loki_operational",
+			"log_kind", "operational",
 			"date", date,
 			"kassa_code", detail.KassaCode,
 			"folder_name", detail.FolderName,
@@ -242,6 +261,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 			"files_processed", detail.FilesProcessed,
 			"files_skipped", detail.FilesSkipped,
 			"files_recovered", detail.FilesRecovered,
+			"files_empty", detail.FilesEmpty,
 			"files_failed", detail.FilesFailed,
 			"deleted_requests", detail.DeletedRequests,
 			"deleted_responses", detail.DeletedResponses,
@@ -259,6 +279,7 @@ type ProcessingStats struct {
 	FilesProcessed     int
 	FilesSkipped       int
 	FilesRecovered     int
+	FilesEmpty         int
 	TransactionsLoaded int
 	Errors             int
 	ErrorBreakdown     map[string]int
@@ -282,8 +303,9 @@ type fileTask struct {
 
 type fileProcessOutcome struct {
 	LoadedTransactions int
-	TransactionDetails []map[string]interface{}
+	TransactionDetails []models.TableCount
 	Recovered          bool
+	Empty              bool
 }
 
 type stagedFileError struct {
@@ -307,15 +329,14 @@ func newStagedFileError(stage string, err error) error {
 }
 
 func stageForFileError(err error) string {
-	var staged *stagedFileError
-	if errors.As(err, &staged) {
+	if staged, ok := errors.AsType[*stagedFileError](err); ok {
 		return staged.stage
 	}
 	return "file_process_error"
 }
 
 // processFilesFromFTP координирует полный цикл загрузки по каждой папке.
-func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
+func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, cfg *models.Config, date string, logger *slog.Logger) (*ProcessingStats, error) {
 	folders := ftp.GetAllKassaFolders(cfg)
 
 	stats := &ProcessingStats{
@@ -353,11 +374,8 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 	)
 
 	for _, folder := range folders {
-		folder := folder
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			folderStats := processFolderLoad(ctx, ftpClient, loader, cfg, date, folder, logger)
+		wg.Go(func() {
+			folderStats := processFolderLoad(ctx, ftpClient, loader, locker, cfg, date, folder, logger)
 
 			statsMutex.Lock()
 			defer statsMutex.Unlock()
@@ -365,7 +383,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 			stats.FilesProcessed += folderStats.Detail.FilesProcessed
 			stats.FilesSkipped += folderStats.Detail.FilesSkipped
 			stats.FilesRecovered += folderStats.Detail.FilesRecovered
-			stats.TransactionsLoaded += 0
+			stats.FilesEmpty += folderStats.Detail.FilesEmpty
 			for _, count := range folderStats.TransactionDetails {
 				stats.TransactionsLoaded += count
 			}
@@ -385,7 +403,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 			for tableName, count := range folderStats.TransactionDetails {
 				transactionDetailsMap[tableName] += count
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -406,7 +424,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 
 	// Выводим финальную статистику
 	logger.InfoContext(ctx, "Processing statistics",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"files_processed", stats.FilesProcessed,
 		"files_skipped", stats.FilesSkipped,
 		"files_recovered", stats.FilesRecovered,
@@ -420,7 +438,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 	return stats, nil
 }
 
-func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, date string, folder models.KassaFolder, logger *slog.Logger) folderRunResult {
+func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, locker folderLocker, cfg *models.Config, date string, folder models.KassaFolder, logger *slog.Logger) folderRunResult {
 	sourceFolder := folder.KassaCode + "/" + folder.FolderName
 	result := folderRunResult{
 		Detail: KassaProcessingStats{
@@ -459,7 +477,7 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		result.ErrorSamples = append(result.ErrorSamples, sample)
 	}
 
-	releaseLock, lockWait, err := defaultFolderLocks.acquire(ctx, sourceFolder, cfg.RetryDelay, cfg.WaitDelayMinutes)
+	releaseLock, lockWait, err := locker.acquire(ctx, sourceFolder, cfg.RetryDelay, cfg.WaitDelayMinutes)
 	if err != nil {
 		recordError("folder_lock_error", "", folder.ResponsePath, err)
 		result.Detail.LockWait = lockWait.String()
@@ -468,6 +486,27 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 	defer releaseLock()
 	result.Detail.LockWait = lockWait.String()
 	result.Detail.Status = "lock_acquired"
+
+	if since, ok := ctx.Value(skipLoadedSinceKey{}).(time.Time); ok {
+		loaded, err := loader.FolderLoadedSince(ctx, sourceFolder, date, since)
+		switch {
+		case err != nil:
+			// Загрузка идемпотентна: при сомнении грузим.
+			logger.WarnContext(ctx, "Failed to recheck folder load state under lock, loading it",
+				"source_folder", sourceFolder,
+				"error", err.Error(),
+				"event", "folder_recheck_failed",
+			)
+		case loaded:
+			result.Detail.Status = "already_loaded"
+			logger.InfoContext(ctx, "Folder already loaded for this date by another run, skipping",
+				"source_folder", sourceFolder,
+				"date", date,
+				"event", "folder_already_loaded",
+			)
+			return result
+		}
+	}
 
 	deletedResponses, err := cleanupFolderPath(ctx, ftpClient, folder.ResponsePath, sourceFolder, "response", logger)
 	if err != nil {
@@ -501,15 +540,16 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 	}
 	result.Detail.Status = "request_sent"
 
-	if err := waitForResponses(ctx, cfg.WaitDelayMinutes); err != nil {
-		recordError("response_wait_canceled", "", folder.ResponsePath, err)
-		return result
-	}
 	result.Detail.Status = "waiting_response"
-
-	allFiles, responseFiles, skippedFiles, err := listProcessableResponseFiles(ftpClient, folder.ResponsePath)
+	allFiles, responseFiles, skippedFiles, err := waitForResponseFiles(ctx, ftpClient, folder.ResponsePath, cfg.WaitDelayMinutes, cfg.EffectiveResponsePollInterval())
 	if err != nil {
-		recordError("response_list_failed", "", folder.ResponsePath, err)
+		if ctx.Err() != nil {
+			recordError("response_wait_canceled", "", folder.ResponsePath, err)
+		} else if errors.Is(err, errResponseNotStable) {
+			recordError("response_not_stable", "", folder.ResponsePath, err)
+		} else {
+			recordError("response_list_failed", "", folder.ResponsePath, err)
+		}
 		return result
 	}
 
@@ -534,10 +574,11 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		if outcome.Recovered {
 			result.Detail.FilesRecovered++
 		}
+		if outcome.Empty {
+			result.Detail.FilesEmpty++
+		}
 		for _, detail := range outcome.TransactionDetails {
-			tableName, _ := detail["table_name"].(string)
-			count, _ := detail["count"].(int)
-			result.TransactionDetails[tableName] += count
+			result.TransactionDetails[detail.TableName] += detail.Count
 		}
 		logger.InfoContext(ctx, "Successfully processed file",
 			"file", file.Name,
@@ -548,7 +589,9 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		)
 	}
 
-	if len(result.ErrorBreakdown) == 0 {
+	if len(result.ErrorBreakdown) == 0 && result.Detail.FilesProcessed > 0 && result.Detail.FilesEmpty == result.Detail.FilesProcessed {
+		result.Detail.Status = "empty"
+	} else if len(result.ErrorBreakdown) == 0 {
 		result.Detail.Status = "loaded"
 	} else if result.Detail.FilesProcessed > 0 {
 		result.Detail.Status = "partial"
@@ -601,11 +644,17 @@ func listProcessableResponseFiles(ftpClient ftp.FTPClient, responsePath string) 
 
 // processFile обрабатывает один файл из FTP
 // Возвращает количество транзакций, детальную статистику и ошибку
+// processFile скачивает, разбирает и загружает один файл ответа.
+//
+// Все состояние жизненного цикла хранится в PostgreSQL:
+//   - etl_file_load_state (пишется в той же транзакции, что и tx_*): если содержимое
+//     уже загружено, но файл не помечен на FTP (например, упал rename), повторный
+//     запуск только финализирует FTP без повторной загрузки;
+//   - etl_file_parse_failures: файлы, которые не удалось распарсить, в карантине
+//     до изменения содержимого.
 func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader, cfg *models.Config, filename string, folder models.KassaFolder, requestedDate string, logger *slog.Logger) (fileProcessOutcome, error) {
 	outcome := fileProcessOutcome{}
-	store := newFileLifecycleStore(cfg.LocalDir)
 
-	// Скачиваем файл с FTP
 	// Используем уникальный путь для локального файла, включая информацию о папке,
 	// чтобы избежать конфликтов при параллельной обработке файлов с одинаковыми именами из разных папок
 	remotePath := folder.ResponsePath + "/" + filename
@@ -634,37 +683,68 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	if fileInfo.Size() == 0 {
 		return outcome, newStagedFileError("empty_response", errors.New("response file is empty"))
 	}
+	// Касса могла дописывать файл после стабильного снимка: сверяем размер на FTP
+	// после скачивания. Признака конца выгрузки во Frontol нет, длинную паузу
+	// записи это не ловит.
+	if err := checkRemoteSizeUnchanged(ftpClient, folder.ResponsePath, filename, fileInfo.Size()); err != nil {
+		return outcome, newStagedFileError("response_not_stable", err)
+	}
 
 	sourceFolder := folder.KassaCode + "/" + folder.FolderName
 	contentHash, err := hashLocalFile(localPath)
 	if err != nil {
 		return outcome, newStagedFileError("file_hash_error", fmt.Errorf("failed to hash file: %w", err))
 	}
+	// quarantine кладёт файл в etl_file_parse_failures: то же содержимое больше не разбирается.
+	quarantine := func(stage string, cause error) error {
+		failure := models.FileParseFailure{
+			LogicalKey:    logicalKey,
+			ContentHash:   contentHash,
+			RemotePath:    remotePath,
+			RequestedDate: requestedDate,
+			SourceFolder:  sourceFolder,
+			LastError:     cause.Error(),
+		}
+		if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
+			return newStagedFileError(stage, fmt.Errorf("%w (also failed to persist quarantine: %v)", cause, recordErr))
+		}
+		return newStagedFileError(stage, cause)
+	}
+
+	quarantined, err := loader.GetFileParseFailure(ctx, logicalKey, contentHash)
+	if err != nil {
+		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load parse failure state: %w", err))
+	}
+	if quarantined != nil {
+		return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous failure (attempts: %d): %s", quarantined.Attempts, quarantined.LastError))
+	}
+
+	// До быстрого пути по хешу: опоздавший ответ за другую дату не должен ни
+	// грузиться под этой датой, ни финализироваться. Чужая дата — не карантин:
+	// это законный ответ, просто не на этот запрос.
+	wantDate, err := time.Parse("2006-01-02", requestedDate)
+	if err != nil {
+		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("invalid requested date %q: %w", requestedDate, err))
+	}
+	foreignDate, foreignRows, err := parser.ForeignDates(localPath, wantDate.Format("02.01.2006"))
+	if err != nil {
+		return outcome, quarantine("file_parse_error", fmt.Errorf("failed to read response dates: %w", err))
+	}
+	if foreignRows > 0 {
+		logger.WarnContext(ctx, "Response contains rows for another date, file is not loaded",
+			"file", filename,
+			"remote_path", remotePath,
+			"requested_date", requestedDate,
+			"foreign_date", foreignDate,
+			"foreign_rows", foreignRows,
+			"event", "response_date_mismatch",
+		)
+		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("%d rows have date %q, requested %s", foreignRows, foreignDate, requestedDate))
+	}
+
 	dbState, err := loader.GetFileLoadState(ctx, logicalKey)
 	if err != nil {
 		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load durable file state: %w", err))
-	}
-
-	existingState, err := store.Load(store.key(logicalKey, contentHash))
-	if err != nil {
-		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load file lifecycle state: %w", err))
-	}
-	if existingState != nil {
-		switch existingState.Stage {
-		case fileLifecycleStagePendingFinalize:
-			logger.InfoContext(ctx, "Recovering previously loaded file by finalizing FTP state",
-				"file", filename,
-				"remote_path", remotePath,
-				"event", "file_recovery_finalize",
-			)
-			if err := finalizeFileLifecycle(ctx, ftpClient, store, existingState, logger); err != nil {
-				return outcome, newStagedFileError("file_finalize_error", err)
-			}
-			outcome.Recovered = true
-			return outcome, nil
-		case fileLifecycleStageParseFailed:
-			return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous parse failure: %s", existingState.LastError))
-		}
 	}
 	if dbState != nil && dbState.ContentHash == contentHash {
 		logger.InfoContext(ctx, "File content already loaded previously, finalizing FTP state without reload",
@@ -672,9 +752,16 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 			"remote_path", remotePath,
 			"event", "file_duplicate_finalize",
 		)
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, nil, contentHash, 0)
-		if err := finalizeFileLifecycle(ctx, ftpClient, store, record.withManifest(dbState.TransactionManifest).withStage(fileLifecycleStageCompleted, ""), logger); err != nil {
+		if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 			return outcome, newStagedFileError("file_finalize_error", err)
+		}
+		// Отметка для плановой задачи, ждущей эту папку: дата подтверждена этим запуском.
+		if err := loader.TouchFileLoadState(ctx, logicalKey); err != nil {
+			logger.WarnContext(ctx, "Failed to mark unchanged file as confirmed",
+				"file", filename,
+				"error", err.Error(),
+				"event", "file_state_touch_failed",
+			)
 		}
 		outcome.Recovered = true
 		return outcome, nil
@@ -683,11 +770,7 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	// Парсим файл
 	transactions, header, err := parser.ParseFile(localPath, sourceFolder)
 	if err != nil {
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, nil, contentHash, 0)
-		if saveErr := store.Save(record.withStage(fileLifecycleStageParseFailed, err.Error())); saveErr != nil {
-			return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w (also failed to persist parse failure: %v)", err, saveErr))
-		}
-		return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w", err))
+		return outcome, quarantine("file_parse_error", fmt.Errorf("failed to parse file: %w", err))
 	}
 
 	// Выводим информацию о заголовке файла
@@ -705,107 +788,118 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 			"file", filename,
 			"event", "file_already_processed",
 		)
-		record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, header, contentHash, 0)
-		if err := finalizeFileLifecycle(ctx, ftpClient, store, record, logger); err != nil {
+		if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 			return outcome, newStagedFileError("file_finalize_error", err)
 		}
 		outcome.Recovered = true
 		return outcome, nil
 	}
 
-	// Подсчитываем количество транзакций перед загрузкой
-	transactionCount := loader.GetTransactionCount(transactions)
-	manifest, err := buildTransactionManifest(transactions)
-	if err != nil {
-		return outcome, newStagedFileError("file_manifest_error", fmt.Errorf("failed to build transaction manifest: %w", err))
-	}
-	record := newFileLifecycleRecord(store, logicalKey, remotePath, requestedDate, filename, sourceFolder, header, contentHash, transactionCount).withManifest(manifest)
-
+	transactionCount := transactions.Count()
 	logger.InfoContext(ctx, "Found transactions in file",
 		"file", filename,
 		"transaction_count", transactionCount,
 		"event", "transactions_found",
 	)
-
-	staleManifest := map[string][]int64(nil)
-	if dbState != nil && dbState.ContentHash != contentHash {
-		staleManifest = dbState.TransactionManifest
-		logger.InfoContext(ctx, "Detected corrected reupload, reconciling stale rows before reload",
+	// Одна шапка — день без продаж (решение владельца). Передача уже подтверждена
+	// FTP, размер сверен, чужих дат нет: файл грузится как пустой и закрывает дату.
+	if transactionCount == 0 {
+		outcome.Empty = true
+		logger.InfoContext(ctx, "Response has only a header, the date is closed as a day without sales",
 			"file", filename,
-			"remote_path", remotePath,
-			"previous_hash", dbState.ContentHash,
-			"current_hash", contentHash,
-			"event", "file_reupload_reconcile",
+			"source_folder", sourceFolder,
+			"requested_date", requestedDate,
+			"event", "response_empty_day",
 		)
 	}
 
-	// Загружаем данные в базу данных только если есть транзакции
-	if transactionCount > 0 || len(staleManifest) > 0 {
-		// Создаем отдельный контекст для загрузки данных с увеличенным таймаутом
-		// Сохраняем родительский контекст для корректной propagation отмены
-		loadCtx, loadCancel := context.WithTimeout(ctx, cfg.EffectivePipelineLoadTimeout())
-		defer loadCancel()
-
-		durableState := &models.FileLoadState{
-			LogicalKey:          logicalKey,
-			RemotePath:          remotePath,
-			RequestedDate:       requestedDate,
-			SourceFolder:        sourceFolder,
-			ContentHash:         contentHash,
-			TransactionManifest: manifest,
+	// Манифест в состоянии копит все id, когда-либо загруженные этим файлом:
+	// stale_rows_kept показывает все строки в БД, которых нет в последней выгрузке.
+	manifest := transactions.Manifest()
+	var stale map[string][]int64
+	if dbState != nil {
+		stale = missingIDs(dbState.TransactionManifest, manifest)
+		for tableName, ids := range stale {
+			manifest[tableName] = append(manifest[tableName], ids...)
 		}
-		if err := loader.LoadFileDataWithReconcile(loadCtx, durableState, staleManifest, transactions); err != nil {
-			return outcome, newStagedFileError("file_load_error", fmt.Errorf("failed to load data: %w", err))
+	}
+
+	loadCtx, loadCancel := context.WithTimeout(ctx, cfg.EffectivePipelineLoadTimeout())
+	defer loadCancel()
+	durableState := &models.FileLoadState{
+		LogicalKey:          logicalKey,
+		RemotePath:          remotePath,
+		RequestedDate:       requestedDate,
+		SourceFolder:        sourceFolder,
+		ContentHash:         contentHash,
+		TransactionManifest: manifest,
+	}
+	if err := loader.LoadFileDataWithState(loadCtx, durableState, transactions); err != nil {
+		if errors.Is(err, repository.ErrTxIDDateCollision) {
+			// Карантин файла, а не остановка папки: остальные файлы и даты грузятся дальше.
+			return outcome, quarantine("tx_id_date_collision", err)
 		}
-		logger.InfoContext(ctx, "Successfully loaded transactions into database",
-			"transaction_count", transactionCount,
-			"event", "transactions_loaded",
-		)
-		outcome.LoadedTransactions = transactionCount
-		outcome.TransactionDetails = loader.GetTransactionDetails(transactions)
-	} else {
-		logger.DebugContext(ctx, "No transactions to load (file contains only header)",
-			"event", "no_transactions",
+		return outcome, newStagedFileError("file_load_error", fmt.Errorf("failed to load data: %w", err))
+	}
+	logger.InfoContext(ctx, "Successfully loaded transactions into database",
+		"transaction_count", transactionCount,
+		"event", "transactions_loaded",
+	)
+	for tableName, ids := range stale {
+		logger.WarnContext(ctx, "Rows missing from reloaded file are kept in the database",
+			"source_folder", sourceFolder,
+			"requested_date", requestedDate,
+			"table", tableName,
+			"stale_rows", len(ids),
+			"stale_ids", ids,
+			"event", "stale_rows_kept",
 		)
 	}
+	outcome.LoadedTransactions = transactionCount
+	outcome.TransactionDetails = transactions.Details()
 
-	if err := store.Save(record.withStage(fileLifecycleStagePendingFinalize, "")); err != nil {
-		return outcome, newStagedFileError("file_state_save_error", fmt.Errorf("failed to persist file lifecycle state: %w", err))
-	}
-
-	// Отмечаем файл как обработанный только после успешной загрузки (или если файл пустой)
-	if err := finalizeFileLifecycle(ctx, ftpClient, store, record.withStage(fileLifecycleStagePendingFinalize, ""), logger); err != nil {
+	// Отмечаем файл как обработанный только после успешной загрузки.
+	// Если это не удастся, следующий запуск увидит тот же content_hash в
+	// etl_file_load_state и только финализирует FTP.
+	if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 		return outcome, newStagedFileError("file_finalize_error", err)
 	}
 
 	return outcome, nil
 }
 
-func buildTransactionManifest(transactions map[string]interface{}) (map[string][]int64, error) {
-	manifest := make(map[string][]int64)
-	for tableName, data := range transactions {
-		rv := reflect.ValueOf(data)
-		if !rv.IsValid() || rv.Kind() != reflect.Slice || rv.Len() == 0 {
-			continue
+// missingIDs возвращает по таблицам id из previous, которых нет в current.
+func missingIDs(previous, current map[string][]int64) map[string][]int64 {
+	missing := make(map[string][]int64)
+	for tableName, oldIDs := range previous {
+		present := make(map[int64]bool, len(current[tableName]))
+		for _, id := range current[tableName] {
+			present[id] = true
 		}
-		ids := make([]int64, 0, rv.Len())
-		for i := 0; i < rv.Len(); i++ {
-			row := rv.Index(i)
-			if row.Kind() == reflect.Pointer {
-				row = row.Elem()
+		for _, id := range oldIDs {
+			if !present[id] {
+				missing[tableName] = append(missing[tableName], id)
 			}
-			if row.Kind() != reflect.Struct {
-				return nil, fmt.Errorf("table %s row %d is not struct", tableName, i)
-			}
-			field := row.FieldByName("TransactionIDUnique")
-			if !field.IsValid() || field.Kind() != reflect.Int64 {
-				return nil, fmt.Errorf("table %s row %d missing TransactionIDUnique", tableName, i)
-			}
-			ids = append(ids, field.Int())
 		}
-		manifest[tableName] = ids
 	}
-	return manifest, nil
+	return missing
+}
+
+// checkRemoteSizeUnchanged сверяет размер файла на FTP с размером скачанной копии.
+func checkRemoteSizeUnchanged(ftpClient ftp.FTPClient, responsePath, filename string, localSize int64) error {
+	entries, err := ftpClient.ListFiles(responsePath)
+	if err != nil {
+		return fmt.Errorf("failed to list response folder after download: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.Name == filename {
+			if int64(entry.Size) != localSize {
+				return fmt.Errorf("remote size %d differs from downloaded %d", entry.Size, localSize)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%s disappeared from %s after download", filename, responsePath)
 }
 
 // removeFile удаляет файл, игнорируя ошибки
@@ -813,16 +907,55 @@ func removeFile(path string) error {
 	return os.Remove(path)
 }
 
-func waitForResponses(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
+// waitForResponseFiles опрашивает папку ответов каждые pollInterval, но не дольше maxWait.
+// Возвращается, как только набор необработанных файлов непуст и не изменился
+// (имена и размеры) между двумя опросами подряд — то есть касса дописала ответ.
+// Если за maxWait файлы есть, но набор так и не стабилизировался, возвращает
+// errResponseNotStable: недописанный ответ не грузим. maxWait=0 — один опрос,
+// его результат считаем стабильным.
+func waitForResponseFiles(ctx context.Context, ftpClient ftp.FTPClient, responsePath string, maxWait, pollInterval time.Duration) ([]*ftplib.Entry, []*ftplib.Entry, int, error) {
+	deadline := time.Now().Add(maxWait)
+	previous := ""
+	havePrevious := false
+	for {
+		allFiles, responseFiles, skipped, err := listProcessableResponseFiles(ftpClient, responsePath)
+		if err != nil {
+			return nil, nil, 0, err
+		}
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+		current := responseFilesSignature(responseFiles)
+		if len(responseFiles) > 0 && havePrevious && current == previous {
+			return allFiles, responseFiles, skipped, nil
+		}
+		previous, havePrevious = current, true
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if len(responseFiles) > 0 && maxWait > 0 {
+				return allFiles, responseFiles, skipped, errResponseNotStable
+			}
+			return allFiles, responseFiles, skipped, nil
+		}
+
+		timer := time.NewTimer(min(pollInterval, remaining))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, 0, ctx.Err()
+		case <-timer.C:
+		}
 	}
+}
+
+var errResponseNotStable = errors.New("response files still changing at wait deadline")
+
+func responseFilesSignature(files []*ftplib.Entry) string {
+	parts := make([]string, 0, len(files))
+	for _, file := range files {
+		parts = append(parts, fmt.Sprintf("%s:%d", file.Name, file.Size))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
 }
 
 func finalizeResult(result *PipelineResult) {
@@ -841,24 +974,6 @@ type issueCollector struct {
 
 func newIssueCollector() *issueCollector {
 	return &issueCollector{breakdown: make(map[string]int)}
-}
-
-func (c *issueCollector) Record(stage string, file string, path string, err error) {
-	c.breakdown[stage]++
-	if len(c.samples) >= maxErrorSamples {
-		return
-	}
-	sample := PipelineIssueSample{Stage: stage}
-	if file != "" {
-		sample.File = file
-	}
-	if path != "" {
-		sample.Path = path
-	}
-	if err != nil {
-		sample.Error = err.Error()
-	}
-	c.samples = append(c.samples, sample)
 }
 
 func (c *issueCollector) Merge(stats *ProcessingStats) {
@@ -889,9 +1004,7 @@ func (c *issueCollector) CloneBreakdown() map[string]int {
 		return nil
 	}
 	cloned := make(map[string]int, len(c.breakdown))
-	for stage, count := range c.breakdown {
-		cloned[stage] = count
-	}
+	maps.Copy(cloned, c.breakdown)
 	return cloned
 }
 

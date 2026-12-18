@@ -55,7 +55,8 @@ DB_SSLMODE=disable  # require для production
 
 | Переменная | Обязательно | По умолчанию | Описание |
 |------------|-------------|--------------|----------|
-| `PUBLICHOST` | ❌ Нет | `localhost` | Публичный hostname для FTP passive mode |
+| `PUBLICHOST` | ✅ Да (ftp-server) | - | IP, который FTP сообщает кассе в пассивном режиме (`PASV`); обычно равен `BIND_ADDRESS`. Только IP: `0.0.0.0`, `::` и имена не принимаются |
+| `BIND_ADDRESS` | ✅ Да (ftp-server, webhook-server) | - | IP хоста в подсети касс, на котором compose публикует порты. Только IP, не `0.0.0.0`/`::` |
 | `FTP_HOST` | ✅ Да | - | Hostname FTP сервера |
 | `FTP_PORT` | ❌ Нет | `21` | Порт FTP сервера |
 | `FTP_CONNECT_TIMEOUT_SECONDS` | ❌ Нет | `5` | Таймаут установления FTP соединения |
@@ -68,11 +69,12 @@ DB_SSLMODE=disable  # require для production
 **Пример:**
 
 ```bash
-PUBLICHOST=ftp.example.com  # или внешний IP
+BIND_ADDRESS=192.168.1.10
+PUBLICHOST=192.168.1.10
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123  # изменить для production
+FTP_PASSWORD=ftp_password_change_me  # обязателен, дефолта нет
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -108,23 +110,14 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `BATCH_SIZE` | ❌ Нет | `1000` | Размер batch для загрузки в БД |
 | `MAX_RETRIES` | ❌ Нет | `3` | Максимум попыток при ошибках |
 | `RETRY_DELAY_SECONDS` | ❌ Нет | `5` | Задержка между попытками (сек) |
-| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Задержка ожидания Frontol (мин) |
-| `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут DB load/reconcile стадии одного файла |
+| `WAIT_DELAY_MINUTES` | ❌ Нет | `5` | Максимальное ожидание ответа Frontol (мин); обработка начинается раньше, как только файл ответа перестал меняться. Если к сроку файл всё ещё меняется, папка получает `response_not_stable` и ответ не грузится. `0` — один опрос без ожидания |
+| `RESPONSE_POLL_INTERVAL_SECONDS` | ❌ Нет | `10` | Интервал опроса папки ответов; файл считается готовым, когда имена и размеры совпали в двух опросах подряд |
+| `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут загрузки одного файла в БД |
 | `CLI_RUN_TIMEOUT_MINUTES` | ❌ Нет | `30` | Внешний таймаут CLI entrypoints (`cmd/loader`, `cmd/loader-local`) |
 | `OPERATION_STALE_TIMEOUT_MINUTES` | ❌ Нет | `120` | Через сколько незавершенная ETL-операция считается stale и помечается abandoned при следующем запуске |
-| `WORKER_POOL_SIZE` | ❌ Нет | `10` | Размер worker pool для обработки файлов |
 | `LOG_LEVEL` | ❌ Нет | `info` | Уровень логирования |
 | `LOG_FORMAT` | ❌ Нет | `json` | Формат логов (`json`, `text`, `console`) |
 | `LOG_BACKEND` | ❌ Нет | `zerolog` | Бэкенд логирования (`zerolog`, `slog`) |
-| `LOG_SINK` | ❌ Нет | `stdout` | Куда писать логи (`stdout`, `loki`, `both`) |
-| `LOKI_URL` | ❌ Нет | - | HTTP endpoint Loki push API (`/loki/api/v1/push`) |
-| `LOKI_TENANT_ID` | ❌ Нет | - | Значение заголовка `X-Scope-OrgID` для multi-tenant Loki |
-| `LOKI_USERNAME` | ❌ Нет | - | Username для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_PASSWORD` | ❌ Нет | - | Password для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_BATCH_WAIT_MS` | ❌ Нет | `1000` | Максимальное время накопления log batch перед отправкой |
-| `LOKI_BATCH_SIZE` | ❌ Нет | `100` | Максимум log entries в одном push batch |
-| `LOKI_TIMEOUT_SECONDS` | ❌ Нет | `5` | HTTP timeout отправки batch в Loki |
-| `LOKI_LABELS` | ❌ Нет | `service=frontol-etl` | Статические labels в формате `key=value,key2=value2` |
 
 **Допустимые значения `LOG_LEVEL`:**
 - `debug` - Детальная информация для отладки
@@ -154,12 +147,15 @@ LOG_LEVEL=info
 | `WEBHOOK_TIMEOUT_MINUTES` | ❌ Нет | `0` | Таймаут отправки webhook отчета (`0` = только после завершения pipeline) |
 | `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут исходящего HTTP запроса с webhook отчетом |
 | `WEBHOOK_REPORT_RESULT_WAIT_SECONDS` | ❌ Нет | `5` | Сколько ждать готовый отчет после завершения pipeline before warning |
-| `WEBHOOK_BEARER_TOKEN` | ❌ Нет | - | Bearer token для авторизации (опционально) |
+| `WEBHOOK_BEARER_TOKEN` | ⚠️ Да, если не `WEBHOOK_AUTH_DISABLED=true` | - | Bearer token для авторизации API |
+| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. Для dev задать `true` в `.env` явно или указать токен: `compose.dev.yml` значение не подменяет |
 | `HTTP_READ_HEADER_TIMEOUT_SECONDS` | ❌ Нет | `5` | `http.Server` read header timeout |
 | `HTTP_READ_TIMEOUT_SECONDS` | ❌ Нет | `15` | `http.Server` read timeout |
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
+| `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`); там же повторы незавершённых дат за 7 дней. Пусто = встроенный планировщик выключен |
+| `TZ` | ❌ Нет | `UTC` (в `compose.yml` — `Europe/Moscow`) | Часовой пояс процесса, имя IANA (например `Europe/Moscow`; неверное имя — ошибка старта): в нем считаются `SCHEDULE_TIME` и «вчера», у webhook-server и loader |
 
 **Пример:**
 
@@ -169,22 +165,44 @@ WEBHOOK_REPORT_URL=https://monitoring.example.com/api/reports
 WEBHOOK_TIMEOUT_MINUTES=1
 WEBHOOK_BEARER_TOKEN=your_secret_token_here
 SHUTDOWN_TIMEOUT_SECONDS=30
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
 ```
+
+**Встроенный планировщик:** при заданном `SCHEDULE_TIME` webhook-server сам догружает последние 7 дней (`sweep`), внешний cron не нужен. `sweep` запускается при старте сервера, в `SCHEDULE_TIME` и раз в 3 часа. Он ставит в очередь `load` (ту же, что у `POST /api/load`) каждую дату от «сегодня − 7» до «вчера», по которой в `etl_operation_runs` нет загрузки (`load` или `cli_load`) со статусом `completed`, а последняя попытка `load` была больше 3 ч назад (после 8 попыток — больше 24 ч назад). «Вчера» берётся только после сегодняшнего `SCHEDULE_TIME`, даты ставятся от новых к старым. Дату старше 7 дней `sweep` не трогает, её ставят вручную. Окно, интервал и порог попыток — константы в коде. Отчет на `WEBHOOK_REPORT_URL` содержит поле `trigger`: `api` или `schedule`.
+
+### Compose (`compose.yml`)
+
+В `compose.yml` все переменные заданы как `${VAR:-}` или с безопасным дефолтом: `docker compose config` и `build` проходят без `.env`. Обязательные проверяет приложение (ниже).
+
+| Переменная | По умолчанию | Описание |
+|------------|--------------|----------|
+| `BIND_ADDRESS` | обязателен | IP хоста в подсети касс, на котором публикуются порты HTTP, FTP и пассивные. `127.0.0.1` в `compose.yml` — только чтобы файл разбирался без `.env`: без переменной приложение не стартует |
+| `SERVER_PORT` | `8080` | Порт HTTP **на хосте**; внутри контейнера сервер всегда слушает 8080 |
+| `FTP_PORT` | `21` | Порт FTP **на хосте**; внутри сети `etl` ходит на `ftp-server:21` |
+| `PASV_MIN_PORT`/`PASV_MAX_PORT` | `30000`/`30009` | Пассивные порты FTP, публикуются один в один |
+| `PUBLICHOST` | обязателен | IP, который FTP сообщает кассе в пассивном режиме; обычно равен `BIND_ADDRESS` |
+| `TZ` | `Europe/Moscow` | Зона для `etl` и `ftp-server` |
+| `ETL_MEM_LIMIT`/`FTP_MEM_LIMIT` | `512m`/`256m` | Лимиты памяти контейнеров |
+| `ETL_IMAGE_TAG` | `local` | Тег локально собранного образа `frontol-etl` |
+
+`FTP_HOST` в compose не настраивается: FTP — сервис `ftp-server` этого проекта.
 
 ## Поведение валидации
 
+- Обязательные переменные `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, у webhook-server ещё `BIND_ADDRESS` и `WEBHOOK_BEARER_TOKEN` (если не `WEBHOOK_AUTH_DISABLED=true`), у ftp-server — `FTP_PASSWORD`, `PUBLICHOST`, `BIND_ADDRESS`, проверяются при старте разом: процесс выходит с ошибкой `missing required environment variables: ...` и перечнем всех незаданных.
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
-- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
-- Для Loki/Grafana используйте `LOG_FORMAT=json` и `LOG_BACKEND=zerolog`.
 
 ## Timeout Map
 
 - `DB_CONNECT_TIMEOUT_SECONDS` - timeout на установление и первичный `Ping()` PostgreSQL.
 - `FTP_CONNECT_TIMEOUT_SECONDS` - timeout на `ftp.Dial(...)`.
-- `WAIT_DELAY_MINUTES` - бизнес-ожидание Frontol перед чтением `response` файлов.
-- `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на стадию `load/reconcile` одного файла.
+- `WAIT_DELAY_MINUTES` - верхняя граница ожидания ответа Frontol; папка ответов опрашивается каждые `RESPONSE_POLL_INTERVAL_SECONDS`, и обработка начинается, как только ответ стабилизировался.
+- `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на загрузку одного файла в БД.
 - `CLI_RUN_TIMEOUT_MINUTES` - внешний timeout CLI запусков ETL.
 - `OPERATION_STALE_TIMEOUT_MINUTES` - TTL для operation-level lifecycle registry; после рестарта старые `started/queued/processing/timeout_reported` операции будут помечены как `abandoned`.
 - `WEBHOOK_TIMEOUT_MINUTES` - timeout SLA webhook-отчета как бизнес-события, не HTTP клиента.
@@ -193,12 +211,9 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 - `HTTP_READ_HEADER_TIMEOUT_SECONDS`, `HTTP_READ_TIMEOUT_SECONDS`, `HTTP_WRITE_TIMEOUT_SECONDS`, `HTTP_IDLE_TIMEOUT_SECONDS` - таймауты встроенного `http.Server`.
 - `SHUTDOWN_TIMEOUT_SECONDS` - лимит graceful shutdown для `webhook-server`.
 
-## Loki/Grafana Logging
+## Логи
 
-После reliability/logging refactor приложение пишет Loki-friendly structured events в JSON при `LOG_FORMAT=json`.
-
-Прямая отправка в Loki включается через `LOG_SINK=loki` или `LOG_SINK=both`.
-Без этой настройки поведение остается прежним: логи идут только в `stdout`.
+Логи пишутся только в `stdout` (смотреть через `docker logs`). При `LOG_FORMAT=json` каждая строка — JSON-событие.
 
 Ключевые типы событий:
 
@@ -210,7 +225,7 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 - `etl_kassa_summary`
 - `auth_missing`, `auth_invalid_format`, `auth_invalid_token`
 
-Полезные общие поля для Loki/Grafana:
+Полезные общие поля для фильтрации:
 
 - `event`
 - `log_kind`
@@ -245,11 +260,12 @@ DB_NAME=kassa_db
 DB_SSLMODE=disable
 
 # FTP
-PUBLICHOST=localhost
+BIND_ADDRESS=127.0.0.1
+PUBLICHOST=127.0.0.1
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -274,7 +290,7 @@ WEBHOOK_BEARER_TOKEN=
 
 ```bash
 cp .env.development .env
-docker-compose up -d
+docker compose up -d
 ```
 
 ---
@@ -293,7 +309,8 @@ DB_NAME=kassa_production
 DB_SSLMODE=require  # Обязательно SSL в production
 
 # FTP (production FTP server)
-PUBLICHOST=ftp.prod.example.com
+BIND_ADDRESS=192.168.1.10   # IP хоста в подсети касс
+PUBLICHOST=192.168.1.10
 FTP_HOST=ftp.prod.example.com
 FTP_PORT=21
 FTP_USER=frontol_prod
@@ -323,7 +340,7 @@ WEBHOOK_BEARER_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```bash
 # На production сервере
 cp .env.production .env
-docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+docker compose up -d
 ```
 
 ---
@@ -342,11 +359,12 @@ DB_NAME=kassa_test
 DB_SSLMODE=disable
 
 # FTP (local test server)
-PUBLICHOST=localhost
+BIND_ADDRESS=127.0.0.1
+PUBLICHOST=127.0.0.1
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -376,7 +394,7 @@ WEBHOOK_BEARER_TOKEN=
 ```bash
 # ❌ НЕ ИСПОЛЬЗУЙТЕ в production:
 DB_PASSWORD=password
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 
 # ✅ Используйте сложные пароли:
 DB_PASSWORD=Xy9$m2Kp3L#n
@@ -409,7 +427,7 @@ DB_SSLMODE=verify-full
 # .gitignore (уже добавлено)
 .env
 .env.*
-!env.example
+!.env.example
 ```
 
 ### 5. Используйте Bearer token для webhook
@@ -451,23 +469,23 @@ func validateConfig(cfg *Config) error {
 
 ```bash
 # Проверка всех переменных
-docker-compose config
+docker compose config
 
 # Проверка конкретной переменной
-docker-compose config | grep DB_HOST
+docker compose config | grep DB_HOST
 
 # Проверка в реальном времени (внутри контейнера)
-docker-compose exec webhook-server env | grep DB_
+docker compose exec etl env | grep DB_
 ```
 
-### Синтаксис в docker-compose.yml
+### Синтаксис в compose.yml
 
 ```yaml
 # Формат
 ${VARIABLE_NAME:-default_value}
 
 # Примеры:
-DB_HOST: ${DB_HOST}  # Обязательная (no default)
+DB_HOST: ${DB_HOST:-}  # Обязательная: пустую проверяет приложение при старте
 DB_PORT: ${DB_PORT:-5432}  # Опциональная (default 5432)
 ```
 
@@ -547,8 +565,8 @@ cat .env | grep DB_HOST
 echo "DB_HOST=postgres.example.com" >> .env
 
 # Перезапустить
-docker-compose down
-docker-compose up -d
+docker compose down
+docker compose up -d
 ```
 
 ### Значение неправильное
@@ -560,10 +578,10 @@ docker-compose up -d
 cat .env | grep DB_HOST
 
 # Что использует docker compose
-docker-compose config | grep DB_HOST
+docker compose config | grep DB_HOST
 
 # В реальном времени в контейнере
-docker-compose exec webhook-server env | grep DB_HOST
+docker compose exec etl env | grep DB_HOST
 ```
 
 ### Пароль с специальными символами

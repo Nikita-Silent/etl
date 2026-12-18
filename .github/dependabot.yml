@@ -1,32 +1,58 @@
 version: 2
 updates:
-  # Enable version updates for Go modules
+  # Go-модули. Минорные и патч-обновления группируются в один PR,
+  # чтобы не копились десятки отдельных PR; мажорные идут отдельно.
+  # Важно: версия Go для CI и сборки берётся из go.mod (go-version-file),
+  # поэтому если зависимость поднимает директиву `go`, CI соберёт её нужной версией.
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
     labels:
       - "dependencies"
       - "go"
-  
-  # Enable version updates for GitHub Actions
+
+  # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
     labels:
       - "dependencies"
       - "github-actions"
-  
-  # Enable version updates for Docker
+
+  # Базовые образы в Dockerfile (golang, alpine).
+  # Теги указаны явно без ARG — иначе Dependabot их не видит.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      docker-images:
+        patterns: ["*"]
     labels:
       - "dependencies"
       - "docker"
 
+  # Образы в compose-файлах (compose.yml, docker-compose.test.yml)
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      # Мажорную версию PostgreSQL обновляем осознанно, вместе с продовым кластером.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+    labels:
+      - "dependencies"
+      - "docker"

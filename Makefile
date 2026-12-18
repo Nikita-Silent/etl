@@ -1,22 +1,25 @@
 # Makefile for Frontol ETL Docker deployment
 
-.PHONY: help build up down logs clean test dev prod
+.PHONY: help build up down logs clean test dev fmt-check vet vulncheck check-go-version test-integration-db ci lint build-check
+
+GOVULNCHECK_VERSION ?= v1.8.0
+GOLANGCI_LINT_VERSION ?= v2.14.0
+DEADCODE_VERSION ?= v0.54.0
+GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # Default target
 help:
 	@echo "Frontol ETL Docker Commands:"
 	@echo ""
 	@echo "🚀 ETL Pipeline:"
-	@echo "  make etl                  - Run full ETL for today"
-	@echo "  make etl-date DATE=...    - Run full ETL for specific date"
-	@echo "  make etl-webhook          - Trigger ETL via webhook (today)"
+	@echo "  make etl-date DATE=...    - Run CLI load in the etl container"
+	@echo "  make etl-webhook          - Trigger ETL via webhook (yesterday)"
 	@echo "  make etl-webhook-date     - Trigger ETL via webhook (specific date)"
 	@echo ""
 	@echo "🐳 Docker Services:"
-	@echo "  make dev                  - Start in development mode"
-	@echo "  make prod                 - Start in production mode"
-	@echo "  make build                - Build all Docker images"
-	@echo "  make up                   - Start all services"
+	@echo "  make dev                  - Start with compose.dev.yml"
+	@echo "  make build                - Build the image"
+	@echo "  make up                   - Build and start (compose.yml)"
 	@echo "  make down                 - Stop all services"
 	@echo "  make restart              - Restart services"
 	@echo "  make status               - Show service status"
@@ -28,7 +31,6 @@ help:
 	@echo "  make health               - Check service health"
 	@echo ""
 	@echo "🔧 Manual Operations:"
-	@echo "  make loader               - Run loader manually"
 	@echo "  make loader-date DATE=... - Run loader for specific date"
 	@echo "  make send-request         - Send request files"
 	@echo "  make clear-requests       - Clear request/response folders"
@@ -43,7 +45,6 @@ help:
 	@echo "  make ci                   - Full CI pipeline"
 	@echo "  make test-go              - Run Go tests"
 	@echo "  make test-coverage        - Tests with coverage"
-	@echo "  make test-ftp-structure   - Test FTP structure init container"
 	@echo ""
 	@echo "🛠️ Development:"
 	@echo "  make build-local          - Build binaries locally"
@@ -51,148 +52,99 @@ help:
 	@echo "  make shell                - Open shell in container"
 	@echo ""
 
+# Один compose.yml (его же собирает Arcane); dev-настройки и утилиты — compose.dev.yml
+DC = docker compose
+DC_DEV = docker compose -f compose.yml -f compose.dev.yml
+
 # Build images
 build:
-	docker-compose build
+	$(DC) build
 
-# Start all services
+# Start all services (migrations run inside etl on start)
 up:
-	docker-compose up -d
+	$(DC) up -d --build
 
 # Stop all services
 down:
-	docker-compose down
+	$(DC) down
 
 # View logs
 logs:
-	docker-compose logs -f
+	$(DC) logs -f
 
-# View logs for specific service
 logs-webhook:
-	docker-compose logs -f webhook-server
-
-logs-db:
-	@echo "PostgreSQL is external; there are no docker-compose database logs in this repository"
+	$(DC) logs -f etl
 
 logs-ftp:
-	docker-compose logs -f ftp-server
+	$(DC) logs -f ftp-server
 
-# Clean up
+# Remove containers, the FTP volume and locally built images
 clean:
-	docker-compose down -v --rmi all
+	$(DC) down --volumes --rmi local
 
-# Run tests
+# Parse the sample response file
 test:
-	docker-compose run --rm parser-test ./parser-test /app/data/response.txt
+	$(DC_DEV) run --rm tools ./parser-test /app/data/response.txt
 
 # Development mode
 dev:
-	docker-compose -f docker-compose.yml -f docker-compose.override.yml up -d
-
-# Production mode
-prod:
-	docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+	$(DC_DEV) up -d --build
 
 # Health check
 health:
-	@PORT=$${SERVER_PORT:-8080}; curl -fsS http://localhost:$$PORT/api/health
+	@PORT=$${SERVER_PORT:-8080}; curl -fsS http://$${BIND_ADDRESS:-127.0.0.1}:$$PORT/api/health
 
-# Open shell in webhook container
+# Open shell in etl container
 shell:
-	docker-compose exec webhook-server sh
+	$(DC) exec etl sh
 
 # ==========================================
-# ETL Operations via Docker Compose
+# ETL Operations
 # ==========================================
 
-# Run full ETL pipeline for today
-etl:
-	@echo "🚀 Running full ETL pipeline for today..."
-	@echo "Step 1/3: Clearing FTP folders..."
-	docker-compose run --rm clear-requests
-	@echo "Step 2/3: Waiting for responses (1 minute)..."
-	@sleep 60
-	@echo "Step 3/3: Loading data..."
-	docker-compose run --rm loader
-	@echo "✅ ETL pipeline completed!"
-
-# Run full ETL pipeline for specific date
-etl-date:
-	@if [ -z "$(DATE)" ]; then echo "Usage: make etl-date DATE=YYYY-MM-DD"; exit 1; fi
-	@echo "🚀 Running full ETL pipeline for date: $(DATE)..."
-	@echo "Step 1/3: Clearing FTP folders..."
-	docker-compose run --rm clear-requests
-	@echo "Step 2/3: Waiting for responses (1 minute)..."
-	@sleep 60
-	@echo "Step 3/3: Loading data..."
-	docker-compose run --rm loader ./frontol-loader $(DATE)
-	@echo "✅ ETL pipeline completed!"
-
-# Trigger ETL via webhook for today
+# Trigger ETL via webhook for yesterday (empty body = yesterday)
 etl-webhook:
-	@echo "🔔 Triggering ETL via webhook for today..."
-	curl -X POST http://localhost:8080/api/load \
+	curl -X POST http://$${BIND_ADDRESS:-127.0.0.1}:$${SERVER_PORT:-8080}/api/load \
+		-H "Authorization: Bearer $${WEBHOOK_BEARER_TOKEN}" \
 		-H 'Content-Type: application/json' \
 		-d '{}' \
 		-w '\n'
-	@echo "✅ ETL triggered! Check logs: make logs-webhook"
 
 # Trigger ETL via webhook for specific date
 etl-webhook-date:
 	@if [ -z "$(DATE)" ]; then echo "Usage: make etl-webhook-date DATE=YYYY-MM-DD"; exit 1; fi
-	@echo "🔔 Triggering ETL via webhook for date: $(DATE)..."
-	curl -X POST http://localhost:8080/api/load \
+	curl -X POST http://$${BIND_ADDRESS:-127.0.0.1}:$${SERVER_PORT:-8080}/api/load \
+		-H "Authorization: Bearer $${WEBHOOK_BEARER_TOKEN}" \
 		-H 'Content-Type: application/json' \
 		-d '{"date": "$(DATE)"}' \
 		-w '\n'
-	@echo "✅ ETL triggered! Check logs: make logs-webhook"
 
-# Run loader only (manual)
-loader:
-	docker-compose run --rm loader
-
-# Run loader for specific date (manual)
-loader-date:
-	@if [ -z "$(DATE)" ]; then echo "Usage: make loader-date DATE=YYYY-MM-DD"; exit 1; fi
-	docker-compose run --rm loader ./frontol-loader $(DATE)
+# Synchronous CLI load inside the running etl container (same env, no extra container)
+etl-date loader-date:
+	@if [ -z "$(DATE)" ]; then echo "Usage: make etl-date DATE=YYYY-MM-DD"; exit 1; fi
+	$(DC) exec etl ./frontol-loader $(DATE)
 
 # Send requests to kassas
 send-request:
-	docker-compose run --rm send-request
+	$(DC_DEV) run --rm tools ./send-request
 
 # Clear request/response folders
 clear-requests:
-	docker-compose run --rm clear-requests
+	$(DC_DEV) run --rm tools ./clear-requests
 
 # Clear database (delete all transaction data)
 clear-db:
-	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
+	@echo "WARNING: This will delete all transaction data from the database!"
 	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
-	docker-compose run --rm webhook-server ./clear-db --confirm
+	$(DC_DEV) run --rm tools ./clear-db --confirm
 
-# Clear database using SQL script
-clear-db-sql:
-	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
-	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
-	docker-compose exec -T webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME -f /app/scripts/clear-database.sql" || \
-	docker-compose run --rm webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME < /app/scripts/clear-database.sql"
-
-# Initialize database
-init-db:
-	docker-compose run --rm migrate
-
-# Show status
+# Show status (one-shot containers included)
 status:
-	docker-compose ps
+	$(DC) ps -a
 
 # Restart services
 restart:
-	docker-compose restart
-
-# Update and restart
-update:
-	docker-compose pull
-	docker-compose up -d
+	$(DC) restart
 
 # Backup database
 backup-db:
@@ -209,12 +161,6 @@ restore-db:
 stats:
 	docker stats
 
-# Build and push to registry (requires REGISTRY variable)
-push:
-	docker-compose build
-	docker tag parcer_webhook-server $(REGISTRY)/frontol-etl:latest
-	docker push $(REGISTRY)/frontol-etl:latest
-
 # Run webhook server locally (for development)
 run-local:
 	go run ./cmd/webhook-server
@@ -227,9 +173,13 @@ run-loader-local:
 fmt:
 	go fmt ./...
 
-# Run linter
+# Линтеры и мёртвый код. deadcode без -test: код, который вызывают только тесты,
+# тоже мёртвый. Моки исключены: их вызывают тесты других пакетов.
 lint:
-	golangci-lint run
+	$(GOLANGCI_LINT) config verify
+	$(GOLANGCI_LINT) run
+	@out=$$(go run golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION) ./...) || exit 1; \
+	if echo "$$out" | grep -v '/mocks.go:' | grep .; then echo "deadcode: unreachable functions above"; exit 1; fi
 
 # Run tests
 test-go:
@@ -249,11 +199,6 @@ test-coverage:
 	go tool cover -html=coverage.out -o coverage.html
 
 # Test FTP structure init container
-test-ftp-structure:
-	@echo "Running FTP structure integration tests..."
-	@./tests/integration/ftp-structure-test.sh
-	@echo "Coverage report generated: coverage.html"
-
 # Run tests with race detection
 test-race:
 	go test -race ./...
@@ -278,7 +223,38 @@ check: fmt lint test-go
 	@echo "All checks passed!"
 
 # CI pipeline
-ci: fmt lint test-reliability test-race-critical
+# Check formatting without modifying files
+fmt-check:
+	@unformatted=$$(gofmt -l .) || exit 1; \
+	if [ -n "$$unformatted" ]; then echo "Unformatted files:"; echo "$$unformatted"; exit 1; fi
+
+# Compile and link every package and cmd/* binary
+build-check:
+	go build ./...
+
+# Vet regular and integration-tagged code
+vet:
+	go vet ./...
+	go vet -tags=integration ./...
+
+# Scan for known vulnerabilities in reachable code
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+# Dockerfile golang image must match go.mod toolchain
+check-go-version:
+	./scripts/check-go-version.sh
+
+# Integration tests against PostgreSQL from TEST_DB_* env (see docker-compose.test.yml).
+# Fails if any test was skipped, so a missing DB never passes silently.
+test-integration-db:
+	@status=0; \
+	go test -count=1 -v -tags=integration ./pkg/... ./tests/integration/... > integration-test.log 2>&1 || status=$$?; \
+	cat integration-test.log; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if grep -q -- '--- SKIP' integration-test.log; then echo "Integration tests were skipped:"; grep -- '--- SKIP' integration-test.log; exit 1; fi
+
+ci: fmt-check vet build-check check-go-version lint test-race vulncheck
 	@echo "CI pipeline completed!"
 
 # Build binaries locally
@@ -336,7 +312,7 @@ migrate-create:
 
 # Setup development environment
 setup-dev:
-	cp env.example .env
+	cp .env.example .env
 	@echo "Please edit .env file with your configuration"
 	@echo "Then run: make dev"
 

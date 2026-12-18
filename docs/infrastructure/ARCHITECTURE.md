@@ -17,7 +17,7 @@
 
 ### Ключевые характеристики:
 
-- **Язык:** Go 1.24+
+- **Язык:** Go 1.27+
 - **Архитектура:** Модульная с разделением на пакеты
 - **Развертывание:** Docker Compose
 - **База данных:** PostgreSQL 12+
@@ -106,9 +106,7 @@
 │   ├── ftp-check/                 # Диагностика FTP
 │   ├── send-request/              # Отправка запросов
 │   ├── clear-requests/            # Очистка папок
-│   ├── clear-db/                  # Очистка ETL-данных
-│   ├── check-missing/             # Диагностика отсутствующих данных
-│   └── restore-raw-data/          # Восстановление raw data
+│   └── clear-db/                  # Очистка ETL-данных
 │
 ├── pkg/                           # Переиспользуемые пакеты
 │   ├── pipeline/                  # Оркестрация ETL pipeline
@@ -119,14 +117,11 @@
 │   ├── migrate/                   # Database migrations
 │   ├── models/                    # Структуры данных
 │   ├── auth/                      # Bearer auth и middleware helpers
-│   ├── errors/                    # Типизированные ошибки приложения
 │   ├── operations/                # ETL operation state
 │   ├── parser/                    # Парсинг файлов Frontol
-│   ├── queue/                     # In-memory очереди
 │   ├── repository/                # Data access layer
-│   ├── server/                    # HTTP сервер + middleware
-│   ├── validation/                # Валидация данных
-│   └── workers/                   # Worker pool и обработчики
+│   ├── server/                    # HTTP middleware
+│   └── validation/                # Валидация данных
 │
 ├── tests/
 │   ├── integration/               # Интеграционные тесты
@@ -142,7 +137,7 @@
 │   └── test/TESTING.md                  # Тестирование
 │
 ├── Dockerfile                     # Docker образ приложений
-├── docker-compose.yml             # Оркестрация сервисов
+├── compose.yml             # Оркестрация сервисов
 ├── Makefile                       # Команды автоматизации
 └── .golangci.yml                  # Конфигурация линтера
 ```
@@ -332,9 +327,9 @@ func (p *Pipeline) Run(ctx context.Context, date string) error {
 ### Поток миграций
 
 ```
-┌────────────────┐
-│ Init Container │ (при docker-compose up)
-└────────┬───────┘
+┌──────────────────────┐
+│ Старт контейнера etl │ (webhook-server до приёма запросов)
+└────────┬─────────────┘
          │
          ▼
 ┌────────────────────────────────┐
@@ -363,8 +358,8 @@ func (p *Pipeline) Run(ctx context.Context, date string) error {
 ├──────────────────────────────────────────────────────────────┤
 │                                                               │
 │  ┌─────────────────┐         ┌──────────────────┐           │
-│  │  Init Container │────────▶│  PostgreSQL DB   │           │
-│  │   (Migrations)  │         │   (External)     │           │
+│  │  etl: миграции  │────────▶│  PostgreSQL DB   │           │
+│  │   при старте    │         │   (External)     │           │
 │  └─────────────────┘         └──────────────────┘           │
 │                                        ▲                      │
 │                                        │                      │
@@ -516,6 +511,12 @@ pkg/db            pkg/ftp
 - **Горутины** для асинхронной обработки
 - **Context** для управления жизненным циклом
 - **Worker pool** для ограничения ресурсов
+- **Блокировка папки кассы** (`pkg/pipeline/folder_lock.go`): одну папку в каждый момент
+  обрабатывает только один запуск — сначала локальная блокировка в процессе, затем
+  сессионная `pg_try_advisory_lock` на отдельном соединении вне пула. Это защищает от
+  одновременной очистки папки ответов webhook-server'ом и CLI loader'ом; при падении
+  процесса PostgreSQL снимает блокировку вместе с соединением. Ожидание ограничено
+  `WAIT_DELAY_MINUTES`, время ожидания попадает в отчет (`lock_wait`).
 
 ---
 

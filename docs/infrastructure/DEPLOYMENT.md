@@ -3,12 +3,13 @@
 ## 📋 Содержание
 
 1. [Обзор](#обзор)
-2. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
-3. [Systemd Service](#systemd-service)
-4. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
-5. [Monitoring и Health Checks](#monitoring-и-health-checks)
-6. [Backup и Recovery](#backup-и-recovery)
-7. [Security Best Practices](#security-best-practices)
+2. [Запуск и обновление](#-запуск-и-обновление)
+3. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
+4. [Systemd Service](#systemd-service)
+5. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
+6. [Monitoring и Health Checks](#monitoring-и-health-checks)
+7. [Backup и Recovery](#backup-и-recovery)
+8. [Security Best Practices](#security-best-practices)
 
 ---
 
@@ -22,73 +23,152 @@ Frontol ETL может быть развернут в production несколь�
 
 ---
 
-## 🤖 CI/CD (Автосборка Docker)
+## 🏷 Запуск и обновление
 
-В репозитории настроена GitHub Actions сборка Docker-образа при каждом пуше.
-Публикация образа в GHCR выполняется только для `main`, `master` и тегов `v*`.
+Развёртывание — в Arcane, как у остальных сервисов. Образ собирается на машине из исходников репозитория и никуда не публикуется (`pull_policy: never`). Отдельно от проекта работает только PostgreSQL: ETL подключается к ней по `DB_HOST`/`DB_PORT`.
 
-**Где смотреть:**
-- Workflow: `.github/workflows/docker.yml`
-- Registry: `ghcr.io/<owner>/<repo>`
+Состав `compose.yml` (единственный compose-файл для прода):
+
+- `etl` — HTTP API, планировщик и CLI `frontol-loader`. При старте применяет миграции (под блокировкой, идемпотентно), при ошибке выходит, и Docker перезапускает контейнер.
+- `ftp-server` — FTP для касс, тот же образ. Корень FTP создаёт сам сервер, папки касс — `etl` при подключении.
+
+Вспомогательных контейнеров (`migrate`, `ftp-structure-init`, `loader`) нет.
+
+### Arcane
+
+1. Projects → Create Project → From Git Repo (Git Sync): этот репозиторий, ветка `main`, compose-файл `compose.yml`.
+   - **Sync Files — включить для корня репозитория** (синхронизировать всю папку). По умолчанию Git Sync копирует только compose-файл, а образ собирается из `context: .` — без исходников сборка не пройдёт.
+   - **Автоматический pull образов для проекта выключить**: образ `frontol-etl:local` локальный, в реестре его нет.
+   - Проверка перед сборкой: в папке проекта Arcane рядом с `compose.yml` лежат `Dockerfile`, `go.mod`, `cmd/`, `pkg/` (с SQL в `pkg/migrate/migrations/`). Если экран импорта в установленной версии Arcane другой, условие то же.
+2. Environment проекта: переменные из `.env.example`. Обязательные помечены `(!)`: `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, `BIND_ADDRESS`, `PUBLICHOST`, `WEBHOOK_BEARER_TOKEN` (или `WEBHOOK_AUTH_DISABLED=true`). Без них `etl` и `ftp-server` выходят с перечнем недостающих, неверный `TZ` тоже ошибка. Значения пишутся без комментариев в той же строке: комментарий после пустого значения становится значением.
+3. **Build & Deploy** (не Deploy: нужен образ из текущего кода). Обновление — синхронизация репозитория (Sync/Pull) и снова Build & Deploy.
+
+Без Arcane, из корня клона — то же самое:
+
+```bash
+git pull
+cp .env.example .env           # при первом запуске, затем заполнить
+docker compose up -d --build
+```
+
+`--build` нужен при каждом обновлении, иначе compose запустит старый образ. `.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;`.
+
+### Внешняя БД
+
+- `DB_HOST` — адрес, доступный **из контейнера**: IP или имя сервера БД в сети хоста. `localhost` в контейнере — сам контейнер.
+- `etl` подключается сразу к `DB_NAME`. Служебная база `postgres` нужна, только если `DB_NAME` ещё нет: тогда `etl` создаёт её (нужны `CONNECT` к `postgres` и право `CREATEDB`). Без этих прав `etl` выходит с ошибкой «database … does not exist … create database … beforehand … or grant CREATEDB». Одновременный старт нескольких `etl` на пустом кластере безопасен: проигравший гонку видит уже созданную базу.
+- Проще всего создать базу заранее с владельцем — учёткой ETL: `CREATE DATABASE kassa_db OWNER etl_user;`.
+- Миграции выполняются при каждом старте `etl` под `DB_USER`, отдельной учётки мигратора нет. `ALTER`/`DROP` в миграциях разрешены только владельцу объекта или члену роли-владельца, поэтому `DB_USER` должен владеть таблицами проекта (и `schema_migrations`) либо быть членом роли, которая ими владеет (`GRANT <роль_владелец> TO <DB_USER>;`). Права только на данные (`SELECT/INSERT/UPDATE/DELETE`) хватит для загрузки, но новая миграция с `ALTER` упадёт.
+- `DB_SSLMODE=require`, если сервер БД принимает TLS. Пароль может содержать любые символы (`#`, `@`, `/`, `%`): строка подключения экранируется. `DB_CONNECT_TIMEOUT_SECONDS` действует и на подключения мигратора.
+
+**Прерванная миграция (`dirty`).** Если процесс остановили посреди миграции, версия остаётся помеченной `dirty`, и `etl` на каждом старте выходит с `migrations_failed` («Dirty database version N»), Docker перезапускает его по кругу. Автоматически это не чинится: нужно решить, применилась ли миграция `N`.
+
+```bash
+docker compose stop etl
+docker compose run --rm --no-deps etl ./migrate version    # N и dirty
+# сверить схему с pkg/migrate/migrations/<N>_*.up.sql: доделать или откатить изменения вручную в psql
+docker compose run --rm --no-deps etl ./migrate force N     # если миграция N применена целиком
+docker compose run --rm --no-deps etl ./migrate force N-1   # если её изменения откачены
+docker compose up -d                                         # etl доприменит недостающее
+```
+
+### Порты
+
+Порты открыты на хосте для локальной подсети касс; наружу в интернет их не пробрасывать.
+
+- `BIND_ADDRESS` (обязателен) — IP хоста в подсети касс, на котором публикуются все порты. Без него `etl` и `ftp-server` не стартуют; `0.0.0.0`, `::` и имена отклоняются. Значение по умолчанию в `compose.yml` (`127.0.0.1`) нужно только для разбора файла без `.env`.
+- `PUBLICHOST` (обязателен) — IP, который FTP сообщает кассе в ответе на `PASV`; обычно равен `BIND_ADDRESS`. Без него сервер сообщил бы внутренний IP контейнера, и пассивный режим из подсети касс не работал бы. Внутренний клиент ETL ходит через EPSV, поэтому зелёный healthcheck работу PASV снаружи не подтверждает — проверка ниже.
+- `SERVER_PORT` (8080) — HTTP API, `FTP_PORT` (21) — FTP, `PASV_MIN_PORT`–`PASV_MAX_PORT` (30000–30009) — пассивные порты FTP, публикуются один в один. В контейнере HTTP всегда 8080, FTP — 21.
+- `BIND_ADDRESS` выбирает интерфейс хоста, но не фильтрует клиентов: ограничение источников — фаерволом, см. [Firewall](#1-firewall). FTP работает без TLS: логин и пароль касс идут открытым текстом, поэтому только доверенная подсеть.
+
+### Первый запуск
+
+```bash
+docker compose ps -a                         # etl и ftp-server — running, etl — healthy
+docker compose logs etl | grep migrations_applied   # "version":6,"dirty":false
+curl http://<BIND_ADDRESS>:<SERVER_PORT>/api/health   # 200 и "status": "healthy"
+```
+
+Пассивный FTP — с любой машины в подсети касс, как его видит касса (`--disable-epsv` заставляет использовать PASV):
+
+```bash
+F="ftp://<BIND_ADDRESS>:<FTP_PORT>"; U="<FTP_USER>:<FTP_PASSWORD>"
+curl -sS --disable-epsv -u "$U" "$F/"                                  # LIST: папки касс
+echo probe > probe.txt
+curl -sS --disable-epsv -u "$U" -T probe.txt "$F/probe.txt"            # STOR
+curl -sS --disable-epsv -u "$U" "$F/probe.txt"                         # RETR: probe
+curl -sS --disable-epsv -u "$U" -Q "DELE probe.txt" "$F/" >/dev/null   # убрать за собой
+```
+
+Зависание на LIST/RETR — неверный `PUBLICHOST` или закрытые пассивные порты.
+
+Ручная загрузка даты: `POST /api/load` (асинхронно) или синхронно CLI в том же контейнере — `docker compose exec etl ./frontol-loader 2024-12-18`. Отдельного контейнера для CLI нет: тот же образ, то же окружение, конкурентный запуск с сервером разводит блокировка папки в PostgreSQL.
+
+CLI и планировщик на одной дате:
+
+- Плановая задача перед запуском проверяет реестр: дата уже `completed` — пропуск. Пока CLI ещё работает, дата не `completed`, поэтому задача встаёт в очередь и ждёт блокировку папки.
+- Под блокировкой каждой папки проверка повторяется: если папку за эту дату загрузил другой запуск (CLI или `/api/load`) после постановки плановой задачи, папка пропускается — в логе `folder_already_loaded`, статус папки `already_loaded`, повторный запрос кассе не уходит.
+- Ручные запуски (CLI, `/api/load`) ничего не пропускают: это намеренная перезагрузка. Два ручных запуска одной даты подряд запросят её у касс дважды; следующий запускать после завершения предыдущего.
+- CLI работает в контейнере `etl` и делит с сервером лимит `ETL_MEM_LIMIT` (512m). Для перезагрузки многих дат удобнее `/api/load`: очередь выполняет их по одной.
+
+**Переезд со старой схемы** (`docker-compose.yml` + `docker-compose.prod.yml` + `COMPOSE_FILE`):
+
+1. Остановить старый стек: `docker compose down` в старом клоне, пока в нём старые compose-файлы (до `git pull`). Контейнеры `frontol-migrate`, `frontol-ftp-structure-init`, `frontol-webhook`, `frontol-ftp` должны исчезнуть из `docker ps -a`.
+2. Перенести значения из старого `.env` в Environment проекта по `.env.example` с учётом таблицы.
+3. Том FTP (`ftp_data`) у нового проекта новый и **пустой**. Старый том не подключается. Если в старом FTP-корне остались незабранные ответы касс или корень был нестандартным (`FTP_ROOT_PATH`), до остановки старого стека загрузить эти даты или решить отдельно, переносить ли файлы.
+
+| Старая переменная | Сейчас |
+|---|---|
+| `COMPOSE_FILE` | не нужна: один `compose.yml` |
+| `FTP_HOST` | удалена: `etl` ходит в `ftp-server` по имени сервиса |
+| `FTP_PORT` | только порт на хосте; в контейнере FTP всегда 21 |
+| `FTP_ROOT_PATH` | удалена: корень FTP — `/home/ftp/<FTP_USER>` в томе `ftp_data` |
+| `LOCAL_DIR` | удалена: временные файлы в `/app/tmp/frontol` внутри `etl` |
+| `FTP_UID`, `FTP_GID`, `FTP_OWNER_USER`, `FTP_OWNER_GROUP` | удалены вместе с `ftp-structure-init`: FTP работает под 1000:1000, корень создаёт сам |
+| `BIND_ADDRESS`, `PUBLICHOST` | новые обязательные: IP хоста в подсети касс |
+| `SCHEDULE_TIME` | в шаблоне `06:30` (расписание включено). Если в старом `.env` было пусто (расписание выключено) или другое время — перенести своё значение |
+
+При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Уже `completed` дата повторно не запрашивается. День без продаж (полный ответ из одной шапки) закрывается как `completed`: в отчёте `files_empty`, статус папки `empty`, в логе `response_empty_day`. Обрезанный или нестабильный ответ — ошибка, дата повторяется. `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки (загрузка пустого дня тоже считается), и 503 `unknown`, если проверить не удалось: это алерт для Uptime Kuma.
+
+### Необязательно
+
+Эти шаги не нужны для запуска на остановленном проде. Они пригодятся, когда сервис работает и данные критичны.
+
+- **Предстартовая проверка env:** `docker compose config | grep 'KASSA_STRUCTURE:'` показывает все кассы. Обязательные переменные проверяет `etl` при старте.
+- **Релиз тегом:** вместо `git pull` можно выкатывать аннотированный тег `vX.Y.Z` на коммите `main` с зелёным CI: `git fetch --tags && git checkout vX.Y.Z`, дальше те же команды.
+- **Откат.** Сначала схема, потом код. `N` — число новых миграций, `OLD` — версия до обновления:
+
+  ```bash
+  docker compose stop etl
+  docker compose run --rm --no-deps etl ./migrate step -N    # текущим образом: старый не знает новых версий
+  docker compose run --rm --no-deps etl ./migrate version    # OLD и без "dirty", иначе не продолжать
+  git checkout <предыдущий коммит или тег> && docker compose up -d --build
+  ```
+
+  Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными.
+- **Перезагрузка истории** (спека в PR #24, §3; рекомендуется один раз после первого запуска). Старый релиз мог закрыть дату как `completed`, удалив строки при перезаливке (с PR #19, `614cf9a`, апрель 2026) или загрузив под ней чужую дату. `sweep` такие даты не повторяет, поэтому период ставится вручную:
+  1. Период — от выката PR #19 до остановки прода. Заранее проверить, сколько дней ответы хранят кассы: восстановится только это.
+  2. Один раз сбросить состояние файлов за период, иначе быстрый путь по хешу пропустит файл, совпавший со старым: `DELETE FROM etl_file_load_state WHERE requested_date >= '<дата выката PR #19>';`
+  3. Реестр `etl_operation_runs` не чистить: ручной `/api/load` запускается всегда, старый `completed` его не блокирует, а история запусков остаётся.
+  4. Ставить даты по одной через `/api/load`, от новых к старым, следующую — после завершения предыдущей (`/api/queue/status`).
+  5. Проверить: у каждой даты последняя операция в `etl_operation_runs` — `completed`. `partial`/`failed` разобрать по `error_breakdown` в отчёте (`response_date_mismatch`, `response_not_stable`, `file_quarantined`). Дата с `files_empty` — день без продаж, это норма.
+
+### CI
+
+CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код. Раннер исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors**. Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR. Postgres-сервис CI публикует на время джобы случайный порт (пароль `test_password`); снаружи его закрывает фаервол хоста. У раннера нет сетевого доступа к прод-БД и FTP.
 
 ---
 
 ## 🐳 Docker Compose (Рекомендуется)
 
-### Быстрый старт
+Запуск и обновление — в разделе [Запуск и обновление](#-запуск-и-обновление). Для локальной разработки — `compose.dev.yml` поверх `compose.yml` (debug-логи, короткое ожидание, сервис `tools` с утилитами `parser-test`, `send-request`, `clear-requests`, `ftp-check`, `clear-db`):
 
 ```bash
-# 1. Клонировать репозиторий
-git clone <repo-url>
-cd etl
-
-# 2. Настроить окружение
-cp env.example .env
-nano .env  # Установить пароли и хосты
-
-# 3. Запустить сервисы
-docker-compose up -d
-
-# 4. Проверить здоровье
-curl http://localhost:$SERVER_PORT/api/health
+docker compose -f compose.yml -f compose.dev.yml up -d --build
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./ftp-check
 ```
 
-### Структура сервисов
-
-Текущий `docker-compose.yml` поднимает:
-
-- `migrate` - one-shot миграции для внешнего PostgreSQL
-- `ftp-structure-init` - one-shot инициализация структуры FTP
-- `ftp-server` - локальный FTP сервер
-- `webhook-server` - HTTP API
-- `loader`, `parser-test`, `send-request`, `clear-requests`, `ftp-check` - CLI/diagnostic сервисы
-
-PostgreSQL внешний и не входит в compose-стек.
-
-### Production конфигурация
-
-**Используйте существующий `docker-compose.prod.yml`:**
-
-Он уже лежит в корне репозитория и переопределяет уровни логирования, лимиты памяти и публикацию портов для production.
-
-**Запуск:**
-
-```bash
-docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-```
-
-### Обновление версии
-
-```bash
-# 1. Загрузить новую версию
-docker-compose pull
-
-# 2. Пересоздать контейнеры
-docker-compose up -d
-
-# 3. Проверить логи
-docker-compose logs -f webhook-server
-```
+Arcane и `docker compose` без `-f` этот файл не подхватывают. `.env` для dev — тот же шаблон: `WEBHOOK_AUTH_DISABLED=true` задать явно (в шаблоне `false`) или указать `WEBHOOK_BEARER_TOKEN`; `BIND_ADDRESS`/`PUBLICHOST` — `127.0.0.1` или IP машины.
 
 ---
 
@@ -206,6 +286,17 @@ sudo journalctl -u frontol-webhook -f
 ---
 
 ## 🔄 Автоматизация
+
+### Рекомендуется: встроенный планировщик
+
+Задайте в окружении webhook-server:
+
+```bash
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
+```
+
+Сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Подробности в [CONFIGURATION.md](../CONFIGURATION.md). Варианты ниже нужны, только если планировщик выключен.
 
 ### Вариант 1: Cron (для webhook-based запуска)
 
@@ -391,7 +482,7 @@ Prometheus-метрики в текущем репозитории не реал
 sudo journalctl -u frontol-webhook -f
 
 # Просмотр логов (Docker)
-docker-compose logs -f webhook-server
+docker compose logs -f etl
 
 # Фильтрация по уровню
 sudo journalctl -u frontol-webhook -p err
@@ -472,14 +563,17 @@ pg_restore -h postgres.example.com \
 
 ### 1. Firewall
 
-```bash
-# Разрешить только необходимые порты
-sudo ufw allow $SERVER_PORT/tcp  # Webhook server (только из доверенных сетей)
-sudo ufw allow from 192.168.1.0/24 to any port $SERVER_PORT  # Только локальная сеть
+Docker публикует порты собственными правилами iptables в обход UFW: `ufw allow`/`ufw deny` на опубликованные порты контейнеров не действуют. Источники ограничиваются в цепочке `DOCKER-USER` (или на сетевом фаерволе между подсетями) — для всех трёх публикаций: HTTP, FTP и пассивного диапазона.
 
-# PostgreSQL доступ только с localhost
-sudo ufw deny $DB_PORT/tcp
+```bash
+KASSA_NET=192.168.1.0/24        # подсеть касс (и машин, которые опрашивают API)
+# опубликованные порты: SERVER_PORT, FTP_PORT, PASV_MIN_PORT:PASV_MAX_PORT
+for p in 8080 21 30000:30009; do
+  sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport "$p" --ctdir ORIGINAL ! -s "$KASSA_NET" -j DROP
+done
 ```
+
+`--ctorigdstport` сверяет порт на хосте до перенаправления в контейнер. Правила iptables не переживают перезагрузку: сохранить их средствами системы (`iptables-persistent`/`netfilter-persistent`). Если API опрашивают из другой сети (Uptime Kuma), после цикла добавить `sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8080 --ctdir ORIGINAL -s <её адрес> -j RETURN` (`-I` ставит правило выше `DROP`). PostgreSQL внешняя: доступ к ней закрывается на сервере БД (`pg_hba.conf`, фаервол), не здесь.
 
 ### 2. SSL/TLS
 
@@ -523,11 +617,9 @@ DB_SSLMODE=require
 
 ### 5. Регулярные обновления
 
-```bash
-# Обновление Docker образов
-docker-compose pull
-docker-compose up -d
+Новые версии приложения — по процедуре из раздела [Запуск и обновление](#-запуск-и-обновление). Базовые образы обновляются вместе с ней (`docker compose up -d --build`).
 
+```bash
 # Обновление системных пакетов
 sudo apt update && sudo apt upgrade -y
 ```
