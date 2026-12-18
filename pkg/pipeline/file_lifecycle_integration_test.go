@@ -86,7 +86,7 @@ func sampleResponse(t *testing.T) []byte {
 }
 
 func ftpServing(content *[]byte, markErr *error, markCalls *int) *ftpclient.MockClient {
-	return &ftpclient.MockClient{
+	return listsDownloaded(&ftpclient.MockClient{
 		DownloadFileFunc: func(remotePath, localPath string) error {
 			if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
 				return err
@@ -97,7 +97,7 @@ func ftpServing(content *[]byte, markErr *error, markCalls *int) *ftpclient.Mock
 			*markCalls++
 			return *markErr
 		},
-	}
+	})
 }
 
 // Коммит в БД прошел, а пометка файла на FTP упала (процесс мог и упасть).

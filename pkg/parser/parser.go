@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/user/go-frontol-loader/pkg/models"
 )
@@ -149,7 +150,8 @@ func parseTransactionLine(line string, sourceFolder string) (any, error) {
 }
 
 // ForeignDates сверяет поле 2 (дата транзакции, 02.01.2006) каждой строки после шапки
-// с date и возвращает первую чужую дату и число строк с чужой датой.
+// с date и возвращает первую чужую дату и число строк с чужой датой. Строка без
+// корректной даты — ошибка формата, а не чужая дата.
 func ForeignDates(filePath string, date string) (string, int, error) {
 	// #nosec G304 -- filePath comes from configured input directories.
 	file, err := os.Open(filePath)
@@ -166,9 +168,12 @@ func ForeignDates(filePath string, date string) (string, int, error) {
 			continue
 		}
 		fields := strings.SplitN(line, ";", 3)
-		got := ""
-		if len(fields) > 1 {
-			got = strings.TrimSpace(fields[1])
+		if len(fields) < 2 {
+			return "", 0, fmt.Errorf("line %d has no date field", lineNumber)
+		}
+		got := strings.TrimSpace(fields[1])
+		if _, err := time.Parse("02.01.2006", got); err != nil {
+			return "", 0, fmt.Errorf("line %d has invalid date %q", lineNumber, got)
 		}
 		if got != date {
 			if count == 0 {

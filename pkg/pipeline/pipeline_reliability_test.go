@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,7 @@ func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
 	}
 
 	ftpMock := &ftpclient.MockClient{}
+	listsDownloaded(ftpMock)
 
 	result, err := runWithClients(
 		context.Background(),
@@ -158,6 +160,7 @@ func TestProcessFileFinalizesAfterMarkFailureWithoutReload(t *testing.T) {
 			return nil
 		},
 	}
+	listsDownloaded(ftpMock)
 
 	loader := &mockFileLoader{
 		loadFileDataWithState: func(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
@@ -214,6 +217,7 @@ func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 			return os.WriteFile(localPath, badContent, 0640)
 		},
 	}
+	listsDownloaded(ftpMock)
 
 	loader := &mockFileLoader{
 		loadFileData: func(ctx context.Context, transactions models.ParsedTransactions) error {
@@ -289,6 +293,7 @@ func TestProcessFileRejectsResponseForAnotherDate(t *testing.T) {
 				},
 				MarkFileAsProcessedFunc: func(remotePath string) error { marks++; return nil },
 			}
+			listsDownloaded(ftpMock)
 			loader := &mockFileLoader{
 				getFileLoadState: func(context.Context, string) (*models.FileLoadState, error) { return tc.state, nil },
 				loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error {
@@ -307,68 +312,116 @@ func TestProcessFileRejectsResponseForAnotherDate(t *testing.T) {
 	}
 }
 
-// Перезаливка с меньшим числом строк (вплоть до одной шапки) ничего не удаляет:
-// в загрузчик уходит только новый файл, пропавшие id пишутся в лог stale_rows_kept.
+// serving отдаёт content как файл ответа и считает пометки processed.
+func serving(content []byte, marks *int) *ftpclient.MockClient {
+	return listsDownloaded(&ftpclient.MockClient{
+		DownloadFileFunc: func(remotePath, localPath string) error {
+			if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
+				return err
+			}
+			return os.WriteFile(localPath, content, 0640)
+		},
+		MarkFileAsProcessedFunc: func(remotePath string) error { *marks++; return nil },
+	})
+}
+
+// Перезаливка с меньшим числом строк ничего не удаляет: пропавшие id пишутся в лог
+// stale_rows_kept после загрузки и остаются в манифесте состояния, чтобы следующая
+// выгрузка (A+B → A → A+C) снова показала B.
 func TestProcessFileKeepsRowsMissingFromReupload(t *testing.T) {
 	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
 	original, err := os.ReadFile(filepath.Join(findRepoRoot(t), "data", "response.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.SplitAfter(string(original), "\n")
-	headerOnly := []byte(strings.Join(lines[:3], ""))
 	var shorter []byte
-	for _, line := range lines {
+	for _, line := range strings.SplitAfter(string(original), "\n") {
 		if !strings.HasPrefix(line, "2;") {
 			shorter = append(shorter, line...)
 		}
 	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	marks := 0
+	var saved *models.FileLoadState
+	loader := &mockFileLoader{
+		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
+			return &models.FileLoadState{
+				LogicalKey:          logicalKey,
+				RequestedDate:       "2024-12-01",
+				SourceFolder:        "P13/P13",
+				ContentHash:         "old",
+				TransactionManifest: map[string][]int64{"tx_document_open_42": {2, 7}},
+			}, nil
+		},
+		loadFileDataWithState: func(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+			saved = fileState
+			return nil
+		},
+	}
+	if _, err := processFile(context.Background(), serving(shorter, &marks), loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger); err != nil {
+		t.Fatalf("processFile() unexpected error: %v", err)
+	}
+	if saved == nil || marks != 1 {
+		t.Fatalf("state = %v, marks = %d; want loaded and finalized", saved, marks)
+	}
+	if !slices.Contains(saved.TransactionManifest["tx_document_open_42"], 2) {
+		t.Fatalf("manifest %v lost stale id 2", saved.TransactionManifest["tx_document_open_42"])
+	}
+	if !strings.Contains(logs.String(), `"event":"stale_rows_kept"`) || !strings.Contains(logs.String(), `"stale_ids":[2,7]`) {
+		t.Fatalf("stale_rows_kept for ids 2, 7 not logged: %s", logs.String())
+	}
+}
 
-	for name, tc := range map[string]struct {
-		content   []byte
-		wantLoads int
-	}{
-		"fewer rows":  {content: shorter, wantLoads: 1},
-		"header only": {content: headerOnly, wantLoads: 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var logs bytes.Buffer
-			logger := slog.New(slog.NewJSONHandler(&logs, nil))
-			loads := 0
-			ftpMock := &ftpclient.MockClient{
-				DownloadFileFunc: func(remotePath, localPath string) error {
-					if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
-						return err
-					}
-					return os.WriteFile(localPath, tc.content, 0640)
-				},
-				MarkFileAsProcessedFunc: func(remotePath string) error { return nil },
-			}
-			loader := &mockFileLoader{
-				getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
-					return &models.FileLoadState{
-						LogicalKey:          logicalKey,
-						RequestedDate:       "2024-12-01",
-						SourceFolder:        "P13/P13",
-						ContentHash:         "old",
-						TransactionManifest: map[string][]int64{"tx_document_open_42": {2, 7}},
-					}, nil
-				},
-				loadFileDataWithState: func(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
-					loads++
-					return nil
-				},
-			}
-			if _, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger); err != nil {
-				t.Fatalf("processFile() unexpected error: %v", err)
-			}
-			if loads != tc.wantLoads {
-				t.Fatalf("loads = %d, want %d", loads, tc.wantLoads)
-			}
-			if !strings.Contains(logs.String(), `"event":"stale_rows_kept"`) || !strings.Contains(logs.String(), `"table":"tx_document_open_42"`) {
-				t.Fatalf("stale_rows_kept not logged: %s", logs.String())
-			}
-		})
+// Файл из одной шапки не подтверждает дату: не грузится и не финализируется.
+func TestProcessFileHeaderOnlyDoesNotConfirmDate(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	marks, loads := 0, 0
+	loader := &mockFileLoader{
+		loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error { loads++; return nil },
+	}
+	_, err := processFile(context.Background(), serving([]byte("#\n1\n7\n"), &marks), loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger)
+	if stageForFileError(err) != "response_no_rows" || loads != 0 || marks != 0 {
+		t.Fatalf("err = %v, loads = %d, marks = %d; want response_no_rows without load or finalize", err, loads, marks)
+	}
+}
+
+// Касса дописала файл после стабильного снимка: размер на FTP после скачивания
+// не совпал со скачанным — ответ не грузится.
+func TestProcessFileRejectsFileChangedAfterDownload(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	samplePath := filepath.Join(findRepoRoot(t), "data", "response.txt")
+	loads := 0
+	ftpMock := &ftpclient.MockClient{
+		DownloadFileFunc: func(remotePath, localPath string) error { return copyFile(samplePath, localPath) },
+		ListFilesFunc: func(string) ([]*ftplib.Entry, error) {
+			return []*ftplib.Entry{{Name: "response.txt", Type: ftplib.EntryTypeFile, Size: 1 << 20}}, nil
+		},
+	}
+	loader := &mockFileLoader{
+		loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error { loads++; return nil },
+	}
+	_, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger)
+	if stageForFileError(err) != "response_not_stable" || loads != 0 {
+		t.Fatalf("err = %v, loads = %d; want response_not_stable without load", err, loads)
+	}
+}
+
+// Строка без корректной даты — ошибка формата: файл в карантин, а не response_date_mismatch.
+func TestProcessFileQuarantinesRowWithoutDate(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	marks := 0
+	ftpMock := serving([]byte("#\n1\n7\n5;garbage\n"), &marks)
+	loader := &mockFileLoader{}
+	cfg := &models.Config{LocalDir: t.TempDir()}
+	if _, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger); stageForFileError(err) != "file_parse_error" {
+		t.Fatalf("first run err = %v, want file_parse_error", err)
+	}
+	if _, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger); stageForFileError(err) != "file_quarantined" {
+		t.Fatalf("second run err = %v, want file_quarantined", err)
 	}
 }
 
@@ -381,6 +434,7 @@ func TestProcessFileQuarantinesDateCollision(t *testing.T) {
 	ftpMock := &ftpclient.MockClient{
 		DownloadFileFunc: func(remotePath, localPath string) error { return copyFile(samplePath, localPath) },
 	}
+	listsDownloaded(ftpMock)
 	loader := &mockFileLoader{
 		loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error {
 			loads++
@@ -413,6 +467,7 @@ func TestProcessFileQuarantineSurvivesLocalDirReset(t *testing.T) {
 			return os.WriteFile(localPath, badContent, 0640)
 		},
 	}
+	listsDownloaded(ftpMock)
 	loader := &mockFileLoader{}
 
 	firstDir := t.TempDir()
@@ -426,6 +481,27 @@ func TestProcessFileQuarantineSurvivesLocalDirReset(t *testing.T) {
 		t.Fatalf("run with fresh LOCAL_DIR err = %v, want file_quarantined", err)
 	}
 }
+
+// listsDownloaded: ListFiles мока отдаёт последний скачанный файл с его фактическим
+// размером, как FTP после завершённой записи кассой.
+func listsDownloaded(m *ftpclient.MockClient) *ftpclient.MockClient {
+	var entries []*ftplib.Entry
+	download := m.DownloadFileFunc
+	m.DownloadFileFunc = func(remotePath, localPath string) error {
+		if err := download(remotePath, localPath); err != nil {
+			return err
+		}
+		info, err := os.Stat(localPath)
+		if err != nil {
+			return err
+		}
+		entries = []*ftplib.Entry{{Name: filepath.Base(remotePath), Type: ftplib.EntryTypeFile, Size: uint64(info.Size())}}
+		return nil
+	}
+	m.ListFilesFunc = func(string) ([]*ftplib.Entry, error) { return entries, nil }
+	return m
+}
+
 func copyFile(src string, dst string) error {
 	data, err := os.ReadFile(src)
 	if err != nil {

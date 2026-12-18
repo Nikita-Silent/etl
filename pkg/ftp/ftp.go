@@ -105,37 +105,20 @@ func (c *Client) DownloadFile(remotePath, localPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to retrieve file %s: %w", remotePath, err)
 	}
-	defer func() {
-		if err := resp.Close(); err != nil {
-			slog.Warn("Failed to close FTP response",
-				"error", err.Error(),
-				"event", "ftp_response_close_error",
-			)
-		}
-	}()
 
-	// Create local file
 	// #nosec G304 -- localPath is controlled by configuration.
 	localFile, err := os.Create(localPath)
 	if err != nil {
+		_ = resp.Close()
 		return fmt.Errorf("failed to create local file: %w", err)
 	}
-	defer func() {
-		if err := localFile.Close(); err != nil {
-			// #nosec G706 -- local file path is logged for filesystem troubleshooting only.
-			slog.Warn("Failed to close local file",
-				"error", err.Error(),
-				"event", "ftp_local_file_close_error",
-			)
-		}
-	}()
 
-	// Copy data
-	_, err = io.Copy(localFile, resp)
-	if err != nil {
-		return fmt.Errorf("failed to copy file data: %w", err)
+	// resp.Close() читает итоговый ответ сервера: без 226 файл мог прийти не целиком.
+	_, copyErr := io.Copy(localFile, resp)
+	if err := errors.Join(copyErr, resp.Close(), localFile.Close()); err != nil {
+		_ = os.Remove(localPath)
+		return fmt.Errorf("failed to download %s: %w", remotePath, err)
 	}
-
 	return nil
 }
 

@@ -637,16 +637,52 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	if fileInfo.Size() == 0 {
 		return outcome, newStagedFileError("empty_response", errors.New("response file is empty"))
 	}
+	// Касса могла дописывать файл после стабильного снимка: сверяем размер на FTP
+	// после скачивания. Признака конца выгрузки во Frontol нет, длинную паузу
+	// записи это не ловит.
+	if err := checkRemoteSizeUnchanged(ftpClient, folder.ResponsePath, filename, fileInfo.Size()); err != nil {
+		return outcome, newStagedFileError("response_not_stable", err)
+	}
+
+	sourceFolder := folder.KassaCode + "/" + folder.FolderName
+	contentHash, err := hashLocalFile(localPath)
+	if err != nil {
+		return outcome, newStagedFileError("file_hash_error", fmt.Errorf("failed to hash file: %w", err))
+	}
+	// quarantine кладёт файл в etl_file_parse_failures: то же содержимое больше не разбирается.
+	quarantine := func(stage string, cause error) error {
+		failure := models.FileParseFailure{
+			LogicalKey:    logicalKey,
+			ContentHash:   contentHash,
+			RemotePath:    remotePath,
+			RequestedDate: requestedDate,
+			SourceFolder:  sourceFolder,
+			LastError:     cause.Error(),
+		}
+		if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
+			return newStagedFileError(stage, fmt.Errorf("%w (also failed to persist quarantine: %v)", cause, recordErr))
+		}
+		return newStagedFileError(stage, cause)
+	}
+
+	quarantined, err := loader.GetFileParseFailure(ctx, logicalKey, contentHash)
+	if err != nil {
+		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load parse failure state: %w", err))
+	}
+	if quarantined != nil {
+		return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous failure (attempts: %d): %s", quarantined.Attempts, quarantined.LastError))
+	}
 
 	// До быстрого пути по хешу: опоздавший ответ за другую дату не должен ни
-	// грузиться под этой датой, ни финализироваться.
+	// грузиться под этой датой, ни финализироваться. Чужая дата — не карантин:
+	// это законный ответ, просто не на этот запрос.
 	wantDate, err := time.Parse("2006-01-02", requestedDate)
 	if err != nil {
 		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("invalid requested date %q: %w", requestedDate, err))
 	}
 	foreignDate, foreignRows, err := parser.ForeignDates(localPath, wantDate.Format("02.01.2006"))
 	if err != nil {
-		return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to read response dates: %w", err))
+		return outcome, quarantine("file_parse_error", fmt.Errorf("failed to read response dates: %w", err))
 	}
 	if foreignRows > 0 {
 		logger.WarnContext(ctx, "Response contains rows for another date, file is not loaded",
@@ -660,11 +696,6 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("%d rows have date %q, requested %s", foreignRows, foreignDate, requestedDate))
 	}
 
-	sourceFolder := folder.KassaCode + "/" + folder.FolderName
-	contentHash, err := hashLocalFile(localPath)
-	if err != nil {
-		return outcome, newStagedFileError("file_hash_error", fmt.Errorf("failed to hash file: %w", err))
-	}
 	dbState, err := loader.GetFileLoadState(ctx, logicalKey)
 	if err != nil {
 		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load durable file state: %w", err))
@@ -682,29 +713,10 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		return outcome, nil
 	}
 
-	quarantined, err := loader.GetFileParseFailure(ctx, logicalKey, contentHash)
-	if err != nil {
-		return outcome, newStagedFileError("file_state_load_error", fmt.Errorf("failed to load parse failure state: %w", err))
-	}
-	if quarantined != nil {
-		return outcome, newStagedFileError("file_quarantined", fmt.Errorf("file is quarantined after previous parse failure (attempts: %d): %s", quarantined.Attempts, quarantined.LastError))
-	}
-
 	// Парсим файл
 	transactions, header, err := parser.ParseFile(localPath, sourceFolder)
 	if err != nil {
-		failure := models.FileParseFailure{
-			LogicalKey:    logicalKey,
-			ContentHash:   contentHash,
-			RemotePath:    remotePath,
-			RequestedDate: requestedDate,
-			SourceFolder:  sourceFolder,
-			LastError:     err.Error(),
-		}
-		if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
-			return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w (also failed to persist parse failure: %v)", err, recordErr))
-		}
-		return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to parse file: %w", err))
+		return outcome, quarantine("file_parse_error", fmt.Errorf("failed to parse file: %w", err))
 	}
 
 	// Выводим информацию о заголовке файла
@@ -729,66 +741,64 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		return outcome, nil
 	}
 
-	// Подсчитываем количество транзакций перед загрузкой
 	transactionCount := transactions.Count()
-	manifest := transactions.Manifest()
-
 	logger.InfoContext(ctx, "Found transactions in file",
 		"file", filename,
 		"transaction_count", transactionCount,
 		"event", "transactions_found",
 	)
+	// Одна шапка не подтверждает, что касса выгрузила запрошенную дату целиком:
+	// дату не закрываем, повтор запросит её снова.
+	if transactionCount == 0 {
+		return outcome, newStagedFileError("response_no_rows", errors.New("response has only a header, no rows confirm the requested date"))
+	}
 
+	// Манифест в состоянии копит все id, когда-либо загруженные этим файлом:
+	// stale_rows_kept показывает все строки в БД, которых нет в последней выгрузке.
+	manifest := transactions.Manifest()
+	var stale map[string][]int64
 	if dbState != nil {
-		logStaleRowsKept(ctx, logger, dbState, manifest)
+		stale = missingIDs(dbState.TransactionManifest, manifest)
+		for tableName, ids := range stale {
+			manifest[tableName] = append(manifest[tableName], ids...)
+		}
 	}
 
-	// Загружаем данные в базу данных только если есть транзакции
-	if transactionCount > 0 {
-		// Создаем отдельный контекст для загрузки данных с увеличенным таймаутом
-		// Сохраняем родительский контекст для корректной propagation отмены
-		loadCtx, loadCancel := context.WithTimeout(ctx, cfg.EffectivePipelineLoadTimeout())
-		defer loadCancel()
-
-		durableState := &models.FileLoadState{
-			LogicalKey:          logicalKey,
-			RemotePath:          remotePath,
-			RequestedDate:       requestedDate,
-			SourceFolder:        sourceFolder,
-			ContentHash:         contentHash,
-			TransactionManifest: manifest,
+	loadCtx, loadCancel := context.WithTimeout(ctx, cfg.EffectivePipelineLoadTimeout())
+	defer loadCancel()
+	durableState := &models.FileLoadState{
+		LogicalKey:          logicalKey,
+		RemotePath:          remotePath,
+		RequestedDate:       requestedDate,
+		SourceFolder:        sourceFolder,
+		ContentHash:         contentHash,
+		TransactionManifest: manifest,
+	}
+	if err := loader.LoadFileDataWithState(loadCtx, durableState, transactions); err != nil {
+		if errors.Is(err, repository.ErrTxIDDateCollision) {
+			// Карантин файла, а не остановка папки: остальные файлы и даты грузятся дальше.
+			return outcome, quarantine("tx_id_date_collision", err)
 		}
-		if err := loader.LoadFileDataWithState(loadCtx, durableState, transactions); err != nil {
-			if errors.Is(err, repository.ErrTxIDDateCollision) {
-				// Карантин файла, а не остановка папки: остальные файлы и даты грузятся дальше.
-				failure := models.FileParseFailure{
-					LogicalKey:    logicalKey,
-					ContentHash:   contentHash,
-					RemotePath:    remotePath,
-					RequestedDate: requestedDate,
-					SourceFolder:  sourceFolder,
-					LastError:     err.Error(),
-				}
-				if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
-					return outcome, newStagedFileError("tx_id_date_collision", fmt.Errorf("%w (also failed to persist quarantine: %v)", err, recordErr))
-				}
-				return outcome, newStagedFileError("tx_id_date_collision", err)
-			}
-			return outcome, newStagedFileError("file_load_error", fmt.Errorf("failed to load data: %w", err))
-		}
-		logger.InfoContext(ctx, "Successfully loaded transactions into database",
-			"transaction_count", transactionCount,
-			"event", "transactions_loaded",
-		)
-		outcome.LoadedTransactions = transactionCount
-		outcome.TransactionDetails = transactions.Details()
-	} else {
-		logger.DebugContext(ctx, "No transactions to load (file contains only header)",
-			"event", "no_transactions",
+		return outcome, newStagedFileError("file_load_error", fmt.Errorf("failed to load data: %w", err))
+	}
+	logger.InfoContext(ctx, "Successfully loaded transactions into database",
+		"transaction_count", transactionCount,
+		"event", "transactions_loaded",
+	)
+	for tableName, ids := range stale {
+		logger.WarnContext(ctx, "Rows missing from reloaded file are kept in the database",
+			"source_folder", sourceFolder,
+			"requested_date", requestedDate,
+			"table", tableName,
+			"stale_rows", len(ids),
+			"stale_ids", ids,
+			"event", "stale_rows_kept",
 		)
 	}
+	outcome.LoadedTransactions = transactionCount
+	outcome.TransactionDetails = transactions.Details()
 
-	// Отмечаем файл как обработанный только после успешной загрузки (или если файл пустой).
+	// Отмечаем файл как обработанный только после успешной загрузки.
 	// Если это не удастся, следующий запуск увидит тот же content_hash в
 	// etl_file_load_state и только финализирует FTP.
 	if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
@@ -798,31 +808,38 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	return outcome, nil
 }
 
-// logStaleRowsKept пишет id, которые были в прошлой загрузке этого файла, но пропали
-// из новой. Строки остаются в БД; лог отвечает, убирают ли кассы строки при повторной выгрузке.
-func logStaleRowsKept(ctx context.Context, logger *slog.Logger, previous *models.FileLoadState, current map[string][]int64) {
-	for tableName, oldIDs := range previous.TransactionManifest {
+// missingIDs возвращает по таблицам id из previous, которых нет в current.
+func missingIDs(previous, current map[string][]int64) map[string][]int64 {
+	missing := make(map[string][]int64)
+	for tableName, oldIDs := range previous {
 		present := make(map[int64]bool, len(current[tableName]))
 		for _, id := range current[tableName] {
 			present[id] = true
 		}
-		var kept []int64
 		for _, id := range oldIDs {
 			if !present[id] {
-				kept = append(kept, id)
+				missing[tableName] = append(missing[tableName], id)
 			}
 		}
-		if len(kept) > 0 {
-			logger.WarnContext(ctx, "Rows missing from reloaded file are kept in the database",
-				"source_folder", previous.SourceFolder,
-				"requested_date", previous.RequestedDate,
-				"table", tableName,
-				"stale_rows", len(kept),
-				"stale_ids", kept,
-				"event", "stale_rows_kept",
-			)
+	}
+	return missing
+}
+
+// checkRemoteSizeUnchanged сверяет размер файла на FTP с размером скачанной копии.
+func checkRemoteSizeUnchanged(ftpClient ftp.FTPClient, responsePath, filename string, localSize int64) error {
+	entries, err := ftpClient.ListFiles(responsePath)
+	if err != nil {
+		return fmt.Errorf("failed to list response folder after download: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.Name == filename {
+			if int64(entry.Size) != localSize {
+				return fmt.Errorf("remote size %d differs from downloaded %d", entry.Size, localSize)
+			}
+			return nil
 		}
 	}
+	return fmt.Errorf("%s disappeared from %s after download", filename, responsePath)
 }
 
 // removeFile удаляет файл, игнорируя ошибки
