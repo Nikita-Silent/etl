@@ -23,7 +23,7 @@ func TestParseFloatWithComma(t *testing.T) {
 		{name: "three_decimals", input: "1,000", want: 1},
 		{name: "six_decimals", input: "12,345678", want: 12.345678},
 		{name: "large_amount", input: "99999999,99", want: 99999999.99},
-		{name: "real_export_amount", input: "182963,3", want: 182963.3},
+		{name: "export_style_amount", input: "123456,7", want: 123456.7},
 
 		{name: "mixed_separators", input: "1,234.56", wantErr: true},
 		{name: "mixed_separators_reversed", input: "1.234,56", wantErr: true},
