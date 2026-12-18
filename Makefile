@@ -4,6 +4,7 @@
 
 GOVULNCHECK_VERSION ?= v1.8.0
 GOLANGCI_LINT_VERSION ?= v2.14.0
+DEADCODE_VERSION ?= v0.54.0
 GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # Default target
@@ -225,10 +226,13 @@ run-loader-local:
 fmt:
 	go fmt ./...
 
-# Run linter
+# Линтеры и мёртвый код. deadcode без -test: код, который вызывают только тесты,
+# тоже мёртвый. Моки исключены: их вызывают тесты других пакетов.
 lint:
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) run
+	@out=$$(go run golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION) ./...) || exit 1; \
+	if echo "$$out" | grep -v '/mocks.go:' | grep .; then echo "deadcode: unreachable functions above"; exit 1; fi
 
 # Run tests
 test-go:

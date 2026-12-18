@@ -113,7 +113,6 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут DB load/reconcile стадии одного файла |
 | `CLI_RUN_TIMEOUT_MINUTES` | ❌ Нет | `30` | Внешний таймаут CLI entrypoints (`cmd/loader`, `cmd/loader-local`) |
 | `OPERATION_STALE_TIMEOUT_MINUTES` | ❌ Нет | `120` | Через сколько незавершенная ETL-операция считается stale и помечается abandoned при следующем запуске |
-| `WORKER_POOL_SIZE` | ❌ Нет | `10` | Размер worker pool для обработки файлов |
 | `LOG_LEVEL` | ❌ Нет | `info` | Уровень логирования |
 | `LOG_FORMAT` | ❌ Нет | `json` | Формат логов (`json`, `text`, `console`) |
 | `LOG_BACKEND` | ❌ Нет | `zerolog` | Бэкенд логирования (`zerolog`, `slog`) |
@@ -174,7 +173,7 @@ TZ=Europe/Moscow
 
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
-- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
 - `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
 

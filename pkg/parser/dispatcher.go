@@ -2,8 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/user/go-frontol-loader/pkg/models"
 )
@@ -330,104 +328,4 @@ func GetTransactionType(typeCode int) (*TransactionType, error) {
 	default:
 		return nil, fmt.Errorf("unhandled transaction type: %d", typeCode)
 	}
-}
-
-// ParseTransactionLine parses a single transaction line using the dispatcher
-func ParseTransactionLine(line string, sourceFolder string) (any, error) {
-	fields := strings.Split(line, ";")
-	if len(fields) < 4 {
-		return nil, fmt.Errorf("insufficient fields in line")
-	}
-
-	// Get transaction type from field 4 (index 3)
-	transactionType, err := strconv.Atoi(fields[3])
-	if err != nil {
-		return nil, fmt.Errorf("invalid transaction type: %s", fields[3])
-	}
-
-	// Get transaction type definition
-	txType, err := GetTransactionType(transactionType)
-	if err != nil {
-		return nil, err
-	}
-
-	// Parse using the appropriate parser
-	return txType.Parser(fields, sourceFolder)
-}
-
-// GetSupportedTransactionTypes returns a list of all supported transaction types
-func GetSupportedTransactionTypes() []TransactionType {
-	return []TransactionType{
-		{Type: 1, Description: "Регистрация товара"},
-		{Type: 2, Description: "Регистрация товара"},
-		{Type: 3, Description: "Установка спеццены"},
-		{Type: 4, Description: "Регистрация товара"},
-		{Type: 6, Description: "Регистрация товара"},
-		{Type: 9, Description: "Начисление и возврат бонуса"},
-		{Type: 10, Description: "Начисление и возврат бонуса"},
-		{Type: 11, Description: "Регистрация товара"},
-		{Type: 12, Description: "Регистрация товара"},
-		{Type: 14, Description: "Регистрация товара"},
-		{Type: 15, Description: "Скидки на позицию"},
-		{Type: 16, Description: "Регистрация товара"},
-		{Type: 17, Description: "Скидки на позицию"},
-		{Type: 21, Description: "Регистрация купюр"},
-		{Type: 22, Description: "Регистрация купюр"},
-		{Type: 23, Description: "Регистрация купюр"},
-		{Type: 24, Description: "Регистрация купюр"},
-		{Type: 25, Description: "Регистрация сотрудников"},
-		{Type: 26, Description: "Учет сотрудников"},
-		{Type: 27, Description: "Изменение статуса карты"},
-		{Type: 29, Description: "Учет сотрудников"},
-		{Type: 30, Description: "Модификаторы"},
-		{Type: 31, Description: "Модификаторы"},
-		{Type: 32, Description: "Оплата бонусом"},
-		{Type: 33, Description: "Оплата бонусом"},
-		{Type: 34, Description: "Предоплата документом"},
-		{Type: 35, Description: "Скидки на документ"},
-		{Type: 36, Description: "Нефискальная оплата"},
-		{Type: 37, Description: "Скидки на документ"},
-		{Type: 38, Description: "Скидки на документ"},
-		{Type: 40, Description: "Фискальная оплата"},
-		{Type: 42, Description: "Открытие/закрытие документа"},
-		{Type: 43, Description: "Фискальная оплата"},
-		{Type: 45, Description: "Открытие/закрытие документа"},
-		{Type: 49, Description: "Открытие/закрытие документа"},
-		{Type: 50, Description: "Внесение/Выплата"},
-		{Type: 51, Description: "Внесение/Выплата"},
-		{Type: 55, Description: "Открытие/закрытие документа"},
-		{Type: 56, Description: "Открытие/закрытие документа"},
-		{Type: 57, Description: "Изменение счетчика"},
-		{Type: 58, Description: "Открытие/закрытие документа"},
-		{Type: 60, Description: "Отчеты"},
-		{Type: 61, Description: "Отчеты"},
-		{Type: 62, Description: "Отчеты"},
-		{Type: 63, Description: "Отчеты"},
-		{Type: 64, Description: "Отчеты"},
-		{Type: 65, Description: "Открытие/закрытие документа"},
-		{Type: 82, Description: "Оплата бонусом"},
-		{Type: 83, Description: "Оплата бонусом"},
-		{Type: 84, Description: "Предоплата документом"},
-		{Type: 85, Description: "Скидки на документ"},
-		{Type: 86, Description: "Нефискальная оплата"},
-		{Type: 87, Description: "Скидки на документ"},
-		{Type: 88, Description: "НДС по чеку из ККТ"},
-		{Type: 120, Description: "Открытие/закрытие документа"},
-		{Type: 121, Description: "Frontol Mark Unit"},
-	}
-}
-
-// ValidateTransactionType checks if a transaction type is supported
-func ValidateTransactionType(typeCode int) bool {
-	_, err := GetTransactionType(typeCode)
-	return err == nil
-}
-
-// GetTransactionTypeDescription returns the description for a transaction type
-func GetTransactionTypeDescription(typeCode int) string {
-	txType, err := GetTransactionType(typeCode)
-	if err != nil {
-		return "Неизвестный тип транзакции"
-	}
-	return txType.Description
 }

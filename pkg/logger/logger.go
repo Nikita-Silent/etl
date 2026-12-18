@@ -117,15 +117,6 @@ func New(cfg Config) *Logger {
 	return newLogger(logger)
 }
 
-// Default creates a logger with default settings
-func Default() *Logger {
-	return New(Config{
-		Level:  "info",
-		Format: "text",
-		Output: os.Stdout,
-	})
-}
-
 // parseLevel converts string level to zerolog.Level
 func parseLevel(level string) zerolog.Level {
 	switch strings.ToLower(level) {

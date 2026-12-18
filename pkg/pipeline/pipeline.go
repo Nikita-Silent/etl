@@ -108,7 +108,6 @@ func Run(ctx context.Context, logger *slog.Logger, cfg *models.Config, date stri
 		"date", date,
 		"kassa_count", len(cfg.KassaStructure),
 		"ftp_pool_size", cfg.FTPPoolSize,
-		"worker_pool_size", cfg.WorkerPoolSize,
 		"event", "etl_start",
 	)
 
@@ -365,7 +364,6 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 			stats.FilesProcessed += folderStats.Detail.FilesProcessed
 			stats.FilesSkipped += folderStats.Detail.FilesSkipped
 			stats.FilesRecovered += folderStats.Detail.FilesRecovered
-			stats.TransactionsLoaded += 0
 			for _, count := range folderStats.TransactionDetails {
 				stats.TransactionsLoaded += count
 			}
@@ -835,24 +833,6 @@ type issueCollector struct {
 
 func newIssueCollector() *issueCollector {
 	return &issueCollector{breakdown: make(map[string]int)}
-}
-
-func (c *issueCollector) Record(stage string, file string, path string, err error) {
-	c.breakdown[stage]++
-	if len(c.samples) >= maxErrorSamples {
-		return
-	}
-	sample := PipelineIssueSample{Stage: stage}
-	if file != "" {
-		sample.File = file
-	}
-	if path != "" {
-		sample.Path = path
-	}
-	if err != nil {
-		sample.Error = err.Error()
-	}
-	c.samples = append(c.samples, sample)
 }
 
 func (c *issueCollector) Merge(stats *ProcessingStats) {

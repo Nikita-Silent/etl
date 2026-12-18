@@ -12,8 +12,6 @@ import (
 type DatabasePool interface {
 	Close()
 	BeginTx(ctx context.Context) (pgx.Tx, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 
 	// Load methods used by the current schema-driven loader path.
 	LoadData(ctx context.Context, tx pgx.Tx, tableName string, columns []string, rows [][]any) error

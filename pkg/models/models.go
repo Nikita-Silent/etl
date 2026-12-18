@@ -36,7 +36,6 @@ type Config struct {
 	PipelineLoadTimeout   time.Duration
 	CLIRunTimeout         time.Duration
 	OperationStaleTimeout time.Duration
-	WorkerPoolSize        int // Number of concurrent file processing workers (default: 10)
 	LogLevel              string
 	LogFormat             string // json or text/console
 	LogBackend            string // slog or zerolog
@@ -345,14 +344,6 @@ type ProcessingStats struct {
 	FilesSkipped       int
 	TransactionsLoaded int
 	Errors             int
-}
-
-// AvgTimePerFile calculates average processing time per file
-func (ps *ProcessingStats) AvgTimePerFile() time.Duration {
-	if ps.FilesProcessed == 0 {
-		return 0
-	}
-	return time.Since(ps.StartTime) / time.Duration(ps.FilesProcessed)
 }
 
 // CardStatusChange represents card status change transaction (type 27)

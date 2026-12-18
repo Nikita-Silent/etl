@@ -405,3 +405,14 @@ func TestLoadFileDataWithReconcileDeletesStaleRowsDeterministically(t *testing.T
 		}
 	}
 }
+
+func newLoaderWithDB(database loaderDB) *Loader {
+	return &Loader{
+		db: database,
+		policy: retryPolicy{
+			maxRetries:     defaultMaxLoadRetries,
+			initialBackoff: defaultInitialRetryBackoff,
+			maxBackoff:     defaultMaxRetryBackoff,
+		},
+	}
+}

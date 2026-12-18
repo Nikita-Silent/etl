@@ -1,7 +1,6 @@
 package validation
 
 import (
-	"errors"
 	"fmt"
 	"time"
 )
@@ -168,31 +167,4 @@ func (kcv *KassaCodeValidator) Validate(v any) error {
 	}
 
 	return nil
-}
-
-// ValidationError представляет ошибку валидации с деталями.
-//
-//nolint:revive // Public API keeps ValidationError naming for clarity.
-type ValidationError struct {
-	Field   string
-	Message string
-}
-
-// Error реализует интерфейс error
-func (ve *ValidationError) Error() string {
-	return fmt.Sprintf("%s: %s", ve.Field, ve.Message)
-}
-
-// NewValidationError создает новую ошибку валидации
-func NewValidationError(field, message string) *ValidationError {
-	return &ValidationError{
-		Field:   field,
-		Message: message,
-	}
-}
-
-// IsValidationError проверяет, является ли ошибка ValidationError
-func IsValidationError(err error) bool {
-	var ve *ValidationError
-	return errors.As(err, &ve)
 }

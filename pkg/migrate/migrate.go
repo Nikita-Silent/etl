@@ -153,11 +153,6 @@ func (m *Migrator) Steps(n int) error {
 	return nil
 }
 
-// Version returns current migration version
-func (m *Migrator) Version() (uint, bool, error) {
-	return m.migrate.Version()
-}
-
 // Force sets migration version without running migrations
 func (m *Migrator) Force(version int) error {
 	return m.migrate.Force(version)

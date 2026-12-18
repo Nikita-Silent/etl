@@ -105,35 +105,6 @@ func TestStoreUpdateReturnsOpenError(t *testing.T) {
 	}
 }
 
-func TestCanTransition(t *testing.T) {
-	cases := []struct {
-		from, to Status
-		want     bool
-	}{
-		{StatusStarted, StatusQueued, true},
-		{StatusQueued, StatusProcessing, true},
-		{StatusProcessing, StatusCompleted, true},
-		{StatusProcessing, StatusTimeoutReported, true},
-		{StatusTimeoutReported, StatusCompleted, true},
-		{StatusQueued, StatusFailed, true},
-		{StatusProcessing, StatusProcessing, true},
-		// Гонка из etl-bhv: queued пришел после processing/completed.
-		{StatusProcessing, StatusQueued, false},
-		{StatusCompleted, StatusQueued, false},
-		{StatusCompleted, StatusProcessing, false},
-		{StatusCompleted, StatusTimeoutReported, false},
-		{StatusCompleted, StatusFailed, false},
-		{StatusFailed, StatusCompleted, false},
-		{StatusAbandoned, StatusCompleted, false},
-		{StatusCompleted, StatusCompleted, false},
-	}
-	for _, tc := range cases {
-		if got := CanTransition(tc.from, tc.to); got != tc.want {
-			t.Errorf("CanTransition(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.want)
-		}
-	}
-}
-
 func TestStoreUpsertGuardsTransitions(t *testing.T) {
 	exec := &stubExecutor{}
 	store := newTestStore(t, exec)

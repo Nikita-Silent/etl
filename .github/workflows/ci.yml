@@ -26,7 +26,7 @@ jobs:
           cache: true
 
       # fmt-check, vet (включая -tags=integration), go build ./..., check-go-version,
-      # lint (golangci-lint config verify + run), go test -race ./..., govulncheck.
+      # lint (golangci-lint config verify + run, deadcode), go test -race ./..., govulncheck.
       # Версии инструментов закреплены в Makefile.
       - name: Run CI checks
         run: make ci

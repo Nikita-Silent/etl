@@ -27,37 +27,7 @@ const (
 	StatusAbandoned       Status = "abandoned"
 )
 
-// statusRank задает порядок жизненного цикла операции. Статус может только
-// двигаться вперед; терминальные статусы (rank 4) больше не меняются.
-// Неизвестные статусы считаются терминальными.
-func statusRank(status Status) int {
-	switch status {
-	case StatusStarted:
-		return 0
-	case StatusQueued:
-		return 1
-	case StatusProcessing:
-		return 2
-	case StatusTimeoutReported:
-		return 3
-	default:
-		return 4
-	}
-}
-
 const terminalStatusRank = 4
-
-// CanTransition сообщает, можно ли перевести операцию из статуса from в статус to.
-// Повторная запись того же нетерминального статуса разрешена (обновление полей),
-// переход назад и любые изменения терминального статуса запрещены.
-// Логика должна совпадать с statusRankSQL в upsert.
-func CanTransition(from, to Status) bool {
-	fromRank, toRank := statusRank(from), statusRank(to)
-	if toRank > fromRank {
-		return true
-	}
-	return from == to && fromRank < terminalStatusRank
-}
 
 // statusRankSQL — SQL-аналог statusRank для выражения %s.
 func statusRankSQL(column string) string {

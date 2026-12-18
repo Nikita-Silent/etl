@@ -73,10 +73,8 @@ make ci
 
 ### Linting
 ```bash
-# Run golangci-lint (version: latest)
-golangci-lint run --timeout=5m
-
-# Or via Makefile
+# golangci-lint config verify + run, then deadcode (versions pinned in Makefile).
+# deadcode runs without -test: code reachable only from tests fails the check.
 make lint
 ```
 
@@ -200,7 +198,7 @@ Key interfaces enable testing with mocks:
 **DatabasePool** (`pkg/db/interfaces.go`):
 - Implementation: `db.Pool` (wraps pgxpool.Pool)
 - Mock: `db.MockPool` (in `pkg/db/mocks.go`)
-- Methods: BeginTx, Query, LoadData, Load{TransactionType}
+- Methods: BeginTx, LoadData, LoadTxTable
 
 **FTPClient** (`pkg/ftp/interfaces.go`):
 - Implementation: `ftp.Client` (wraps jlaffaye/ftp)
@@ -292,7 +290,7 @@ bd close <id>
 ### CI/CD Pipeline
 
 GitHub Actions workflow (`.github/workflows/ci.yml`) runs two jobs on the self-hosted runner `[self-hosted, etl]`:
-1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `go build ./...`, `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), golangci-lint, `go test -race ./...`, govulncheck
+1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `go build ./...`, `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), `make lint` (golangci-lint + deadcode), `go test -race ./...`, govulncheck
 2. **integration** — PostgreSQL service container (random host port): migrations up → step -1 (version must drop by one, not dirty) → up → down → up, then `make test-integration-db` (all `integration`-tagged tests in `pkg/` and `tests/integration/`; fails if any test is skipped)
 
 No images or binaries are published anywhere. A release is a git tag `vX.Y.Z`; prod builds the image from the tag (see docs/infrastructure/DEPLOYMENT.md).

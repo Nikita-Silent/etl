@@ -57,17 +57,6 @@ func NewLoader(database *db.Pool) *Loader {
 	}
 }
 
-func newLoaderWithDB(database loaderDB) *Loader {
-	return &Loader{
-		db: database,
-		policy: retryPolicy{
-			maxRetries:     defaultMaxLoadRetries,
-			initialBackoff: defaultInitialRetryBackoff,
-			maxBackoff:     defaultMaxRetryBackoff,
-		},
-	}
-}
-
 // isRetryableError checks if an error is a retryable database error (deadlock, serialization failure)
 func isRetryableError(err error) bool {
 	if err == nil {

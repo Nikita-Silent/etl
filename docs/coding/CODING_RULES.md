@@ -522,24 +522,7 @@ log.LogDBOperation(ctx, "insert", "transactions", rowsAffected, err)
 
 ## 🔄 Graceful Shutdown
 
-Используйте пакет `pkg/server` для HTTP сервера с graceful shutdown:
-
-```go
-import "github.com/user/go-frontol-loader/pkg/server"
-
-// Создание сервера
-srv := server.New(server.Config{
-    Port:            8080,
-    ReadTimeout:     15 * time.Second,
-    WriteTimeout:    15 * time.Second,
-    ShutdownTimeout: 30 * time.Second,
-}, handler, log)
-
-// Запуск с graceful shutdown
-if err := srv.Run(ctx); err != nil {
-    log.Error("Server error", "error", err)
-}
-```
+HTTP-сервер и graceful shutdown живут в `cmd/webhook-server/server_run.go`; `pkg/server` содержит только middleware.
 
 ### Middleware:
 

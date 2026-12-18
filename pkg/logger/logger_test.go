@@ -216,13 +216,6 @@ func TestLogger_LogFTPOperation(t *testing.T) {
 	}
 }
 
-func TestDefault(t *testing.T) {
-	log := Default()
-	if log == nil {
-		t.Fatal("Default() returned nil")
-	}
-}
-
 // Benchmarks
 func BenchmarkLogger_Info(b *testing.B) {
 	buf := &bytes.Buffer{}

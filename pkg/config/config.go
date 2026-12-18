@@ -69,10 +69,6 @@ func LoadConfig() (*models.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	workerPoolSize, err := loader.getEnvAsIntStrict("WORKER_POOL_SIZE", 10)
-	if err != nil {
-		return nil, err
-	}
 	serverPort, err := loader.getEnvAsIntStrict("SERVER_PORT", 8080)
 	if err != nil {
 		return nil, err
@@ -149,7 +145,6 @@ func LoadConfig() (*models.Config, error) {
 		PipelineLoadTimeout:   time.Duration(pipelineLoadTimeoutMinutes) * time.Minute,
 		CLIRunTimeout:         time.Duration(cliRunTimeoutMinutes) * time.Minute,
 		OperationStaleTimeout: time.Duration(operationStaleTimeoutMinutes) * time.Minute,
-		WorkerPoolSize:        workerPoolSize,
 		LogLevel:              loader.getEnv("LOG_LEVEL", "info"),
 		LogFormat:             loader.getEnv("LOG_FORMAT", "json"),
 		LogBackend:            loader.getEnv("LOG_BACKEND", "zerolog"),
@@ -208,14 +203,6 @@ func ValidateConfig(cfg *models.Config) error {
 	}
 	if cfg.FTPPoolSize > 50 {
 		return fmt.Errorf("FTP_POOL_SIZE too large (max 50), got %d", cfg.FTPPoolSize)
-	}
-
-	// Validate worker pool size
-	if cfg.WorkerPoolSize < 1 {
-		return fmt.Errorf("WORKER_POOL_SIZE must be at least 1, got %d", cfg.WorkerPoolSize)
-	}
-	if cfg.WorkerPoolSize > 100 {
-		return fmt.Errorf("WORKER_POOL_SIZE too large (max 100), got %d", cfg.WorkerPoolSize)
 	}
 
 	// Validate batch size
@@ -427,16 +414,6 @@ func parseKassaStructure(kassaStr string) (map[string][]string, error) {
 func getEnv(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
-	}
-	return defaultValue
-}
-
-// getEnvAsInt gets environment variable as integer with default value
-func getEnvAsInt(key string, defaultValue int) int {
-	if value := os.Getenv(key); value != "" {
-		if intValue, err := strconv.Atoi(value); err == nil {
-			return intValue
-		}
 	}
 	return defaultValue
 }

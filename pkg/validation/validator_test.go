@@ -263,30 +263,3 @@ func TestCompositeValidator(t *testing.T) {
 		})
 	}
 }
-
-func TestValidationError(t *testing.T) {
-	t.Run("create validation error", func(t *testing.T) {
-		err := NewValidationError("test_field", "test message")
-		if err.Field != "test_field" {
-			t.Errorf("Expected field 'test_field', got '%s'", err.Field)
-		}
-		if err.Message != "test message" {
-			t.Errorf("Expected message 'test message', got '%s'", err.Message)
-		}
-	})
-
-	t.Run("error string representation", func(t *testing.T) {
-		err := NewValidationError("test_field", "test message")
-		expected := "test_field: test message"
-		if err.Error() != expected {
-			t.Errorf("Expected '%s', got '%s'", expected, err.Error())
-		}
-	})
-
-	t.Run("is validation error", func(t *testing.T) {
-		err := NewValidationError("test_field", "test message")
-		if !IsValidationError(err) {
-			t.Error("Expected IsValidationError to return true")
-		}
-	})
-}
