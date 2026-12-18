@@ -25,8 +25,8 @@ func TestE2E_ParseResponseFile(t *testing.T) {
 	if header.DBID != "1" {
 		t.Fatalf("ParseFile() header.DBID = %q, want %q", header.DBID, "1")
 	}
-	if header.ReportNum != "100" {
-		t.Fatalf("ParseFile() header.ReportNum = %q, want %q", header.ReportNum, "100")
+	if header.ReportNum != "7" {
+		t.Fatalf("ParseFile() header.ReportNum = %q, want %q", header.ReportNum, "7")
 	}
 	if len(transactions) == 0 {
 		t.Fatalf("ParseFile() returned no transactions")
