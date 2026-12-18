@@ -1,6 +1,6 @@
 # Makefile for Frontol ETL Docker deployment
 
-.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci lint
+.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci lint build-check
 
 GOVULNCHECK_VERSION ?= v1.8.0
 GOLANGCI_LINT_VERSION ?= v2.14.0
@@ -279,8 +279,12 @@ check: fmt lint test-go
 # CI pipeline
 # Check formatting without modifying files
 fmt-check:
-	@unformatted=$$(gofmt -l .); \
+	@unformatted=$$(gofmt -l .) || exit 1; \
 	if [ -n "$$unformatted" ]; then echo "Unformatted files:"; echo "$$unformatted"; exit 1; fi
+
+# Compile and link every package and cmd/* binary
+build-check:
+	go build ./...
 
 # Vet regular and integration-tagged code
 vet:
@@ -304,7 +308,7 @@ test-integration-db:
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
 	if grep -q -- '--- SKIP' integration-test.log; then echo "Integration tests were skipped:"; grep -- '--- SKIP' integration-test.log; exit 1; fi
 
-ci: fmt-check vet check-go-version lint test-race vulncheck
+ci: fmt-check vet build-check check-go-version lint test-race vulncheck
 	@echo "CI pipeline completed!"
 
 # Build binaries locally

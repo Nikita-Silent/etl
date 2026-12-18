@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ main ]
 
+# Код PR исполняется на машине владельца: токену хватит чтения.
+permissions:
+  contents: read
+
 jobs:
   checks:
     name: Lint, Vet, Unit Tests, Vulncheck
@@ -21,7 +25,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # fmt-check, vet (включая -tags=integration), check-go-version,
+      # fmt-check, vet (включая -tags=integration), go build ./..., check-go-version,
       # lint (golangci-lint config verify + run), go test -race ./..., govulncheck.
       # Версии инструментов закреплены в Makefile.
       - name: Run CI checks

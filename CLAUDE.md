@@ -292,9 +292,9 @@ bd close <id>
 ### CI/CD Pipeline
 
 GitHub Actions workflow (`.github/workflows/ci.yml`) runs two jobs on the self-hosted runner `[self-hosted, etl]`:
-1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), golangci-lint, `go test -race ./...`, govulncheck
-2. **integration** — PostgreSQL service container: migrations up → down → up, then `make test-integration-db` (all `integration`-tagged tests in `pkg/` and `tests/integration/`; fails if any test is skipped)
+1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `go build ./...`, `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), golangci-lint, `go test -race ./...`, govulncheck
+2. **integration** — PostgreSQL service container (random host port): migrations up → step -1 (version must drop by one, not dirty) → up → down → up, then `make test-integration-db` (all `integration`-tagged tests in `pkg/` and `tests/integration/`; fails if any test is skipped)
 
 No images or binaries are published anywhere. A release is a git tag `vX.Y.Z`; prod builds the image from the tag (see docs/infrastructure/DEPLOYMENT.md).
 
-Integration tests use `docker-compose.test.yml` with PostgreSQL on port 5433.
+Locally, integration tests use `docker-compose.test.yml` with PostgreSQL on port 5433.

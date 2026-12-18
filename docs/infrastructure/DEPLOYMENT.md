@@ -28,30 +28,43 @@ Frontol ETL может быть развернут в production несколь�
 
 Раннер `etl` исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors** (`approval_policy: all_external_contributors` в API `actions/permissions/fork-pr-contributor-approval`). Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR.
 
+На время джобы Postgres-сервис CI публикует случайный порт на всех интерфейсах хоста (пароль `test_password`). Снаружи эти порты закрывает фаервол хоста раннера. У раннера не должно быть сетевого доступа к прод-БД и FTP.
+
 Релиз — аннотированный git-тег `vX.Y.Z` на коммите `main` с зелёным CI. Образ собирается на прод-машине из исходников тега. Это единственная процедура выката и отката: `git pull`, `docker compose pull` и запуск без `docker-compose.prod.yml` на проде не используются.
 
 `N` ниже — число новых миграций в релизе, `OLD` — версия схемы до выката (`./migrate version`). Ожидаемая версия после выката равна числу файлов `pkg/migrate/migrations/*.up.sql` в теге.
 
+`.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;` и ломает пароли со спецсимволами, а экспортированные переменные перекрывают `.env` при `docker compose up`. Значения читает только compose. Для `pg_dump`/`psql` параметры подключения задаются вручную переменными `PG*`, пароль вводится без эха.
+
 ```bash
 DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"   # только этот набор файлов
-set -a; . ./.env; set +a                                               # DB_* для pg_dump/psql
+export PGHOST=<DB_HOST> PGPORT=<DB_PORT> PGUSER=<DB_USER> PGSSLMODE=<DB_SSLMODE>   # те же значения, что в .env
+read -rsp 'DB password: ' PGPASSWORD; echo; export PGPASSWORD
+# Клиент postgres из контейнера; его версия не ниже версии прод-сервера.
+pg() { docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGSSLMODE postgres:15-alpine "$@"; }
 
 # 1. Код и образ нового релиза (сервисы ещё работают на старом)
 git fetch --tags && git checkout vX.Y.Z
 $DC build
 
-# 2. Миграции и их откат на копии схемы прода
-pg_dump -h "$DB_HOST" -U "$DB_USER" --schema-only "$DB_NAME" > /tmp/schema.sql
-pg_dump -h "$DB_HOST" -U "$DB_USER" --data-only -t schema_migrations "$DB_NAME" >> /tmp/schema.sql
-createdb -h "$DB_HOST" -U "$DB_USER" migcheck && psql -h "$DB_HOST" -U "$DB_USER" -q migcheck < /tmp/schema.sql
+# 2. Предстартовая проверка env (ничего не запускает, секреты не печатает)
+$DC config -q                                        # падает, если нет DB_PASSWORD/FTP_PASSWORD
+$DC config | grep 'KASSA_STRUCTURE:'                 # все кассы, строка не обрезана
+$DC config | grep -cE 'WEBHOOK_BEARER_TOKEN: "?[^" ]|WEBHOOK_AUTH_DISABLED: "?true'   # не 0: иначе webhook-server не стартует
+
+# 3. Миграции и их откат на копии схемы прода (<DB_NAME> — имя прод-БД)
+pg pg_dump --schema-only <DB_NAME> > /tmp/schema.sql
+pg pg_dump --data-only -t schema_migrations <DB_NAME> >> /tmp/schema.sql
+pg createdb migcheck && pg psql -q -v ON_ERROR_STOP=1 migcheck < /tmp/schema.sql
 $DC run --rm -e DB_NAME=migcheck migrate ./migrate up
 $DC run --rm -e DB_NAME=migcheck migrate ./migrate step -N
 $DC run --rm -e DB_NAME=migcheck migrate ./migrate version   # должно быть OLD и без "dirty"
-dropdb -h "$DB_HOST" -U "$DB_USER" migcheck
+pg dropdb migcheck
 
-# 3. Выкат: migrate отрабатывает до старта сервисов
+# 4. Выкат: migrate отрабатывает до старта сервисов
 $DC up -d
 $DC run --rm migrate ./migrate version                       # новая версия, без "dirty"
+$DC ps webhook-server                                        # running, не restarting
 ```
 
 **Откат.** Сначала схема, потом код:
@@ -65,7 +78,7 @@ git checkout vPREV && $DC build && $DC up -d
 
 Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными. Если `N` = 0, шаги с миграциями пропускаются.
 
-**Первый выкат цепочки ETL hardening** (спека в PR #24, §0) делается только после PR 4. До перезагрузки истории `SCHEDULE_TIME` остаётся пустым, после неё задаётся.
+**Не выкатывать цепочку ETL hardening (PR #25 и следующие) до слияния PR 4** (спека в PR #24, §0): до него в планировщике нет повторов дат `partial`/`failed`, а ожидание ответа касс остаётся 1 минутой. Прод остаётся на текущем релизе. При первом выкате `SCHEDULE_TIME` остаётся пустым до перезагрузки истории, после неё задаётся.
 
 ---
 
