@@ -46,7 +46,7 @@ Content-Type: application/json
 Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установлен
 
 {
-  "date": "2024-12-18"  # Опционально, по умолчанию сегодня
+  "date": "2024-12-18"  # Опционально, по умолчанию вчера; сегодняшняя дата и будущие дают 400
 }
 ```
 
@@ -80,7 +80,7 @@ Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установл�
 **Примеры:**
 
 ```bash
-# ETL для сегодняшней даты
+# ETL для вчерашней даты (сегодняшнюю грузить нельзя: смена не закрыта)
 curl -X POST http://localhost:$SERVER_PORT/api/load \
   -H 'Content-Type: application/json' \
   -d '{}'

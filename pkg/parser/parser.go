@@ -147,3 +147,35 @@ func parseTransactionLine(line string, sourceFolder string) (any, error) {
 
 	return transactionTypeInfo.Parser(fields, sourceFolder)
 }
+
+// ForeignDates сверяет поле 2 (дата транзакции, 02.01.2006) каждой строки после шапки
+// с date и возвращает первую чужую дату и число строк с чужой датой.
+func ForeignDates(filePath string, date string) (string, int, error) {
+	// #nosec G304 -- filePath comes from configured input directories.
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", 0, fmt.Errorf("failed to open file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	first, count := "", 0
+	scanner := newScanner(file)
+	for lineNumber := 1; scanner.Scan(); lineNumber++ {
+		line := strings.TrimSpace(scanner.Text())
+		if lineNumber <= 3 || line == "" {
+			continue
+		}
+		fields := strings.SplitN(line, ";", 3)
+		got := ""
+		if len(fields) > 1 {
+			got = strings.TrimSpace(fields[1])
+		}
+		if got != date {
+			if count == 0 {
+				first = got
+			}
+			count++
+		}
+	}
+	return first, count, scanner.Err()
+}

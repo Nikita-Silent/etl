@@ -1,26 +1,30 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	ftplib "github.com/jlaffaye/ftp"
 	ftpclient "github.com/user/go-frontol-loader/pkg/ftp"
 	"github.com/user/go-frontol-loader/pkg/models"
+	"github.com/user/go-frontol-loader/pkg/repository"
 )
 
 type mockFileLoader struct {
-	loadFileData              func(context.Context, models.ParsedTransactions) error
-	loadFileDataWithReconcile func(context.Context, *models.FileLoadState, map[string][]int64, models.ParsedTransactions) error
-	getFileLoadState          func(context.Context, string) (*models.FileLoadState, error)
+	loadFileData          func(context.Context, models.ParsedTransactions) error
+	loadFileDataWithState func(context.Context, *models.FileLoadState, models.ParsedTransactions) error
+	getFileLoadState      func(context.Context, string) (*models.FileLoadState, error)
 	// parseFailures — in-memory аналог etl_file_parse_failures
 	parseFailures map[string]models.FileParseFailure
 }
@@ -54,9 +58,9 @@ func (m *mockFileLoader) LoadFileData(ctx context.Context, transactions models.P
 	return nil
 }
 
-func (m *mockFileLoader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
-	if m.loadFileDataWithReconcile != nil {
-		return m.loadFileDataWithReconcile(ctx, fileState, staleManifest, transactions)
+func (m *mockFileLoader) LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+	if m.loadFileDataWithState != nil {
+		return m.loadFileDataWithState(ctx, fileState, transactions)
 	}
 	return m.LoadFileData(ctx, transactions)
 }
@@ -156,7 +160,7 @@ func TestProcessFileFinalizesAfterMarkFailureWithoutReload(t *testing.T) {
 	}
 
 	loader := &mockFileLoader{
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
+		loadFileDataWithState: func(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
 			loadCalls++
 			committed = fileState
 			return nil
@@ -252,114 +256,146 @@ func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {
 		t.Fatalf("processFile() load calls after quarantine = %d, want 0", loadCalls)
 	}
 }
-func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
-	localDir := t.TempDir()
-	folder := models.KassaFolder{
-		KassaCode:    "P13",
-		FolderName:   "P13",
-		ResponsePath: "/response/P13",
-	}
+
+// Опоздавший ответ за другую дату не грузится и не финализируется, даже если
+// его хеш совпал с уже загруженным (быстрый путь идёт после сверки даты).
+func TestProcessFileRejectsResponseForAnotherDate(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	originalPath := filepath.Join(findRepoRoot(t), "data", "response.txt")
-	originalBytes, err := os.ReadFile(originalPath)
+	content, err := os.ReadFile(filepath.Join(findRepoRoot(t), "data", "response.txt"))
 	if err != nil {
-		t.Fatalf("ReadFile() unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	correctedBytes := append([]byte{}, originalBytes...)
-	correctedBytes = append(correctedBytes, []byte("\n")...)
-	oldHash := sha256.Sum256(originalBytes)
-	reconcileCalls := 0
-	var gotManifest map[string][]int64
-	var gotSourceFolder string
+	hash := sha256.Sum256(content)
+	mixed := append(append([]byte{}, content...), []byte("999;02.12.2024;10:00:00;42;1;1;1\n")...)
 
-	ftpMock := &ftpclient.MockClient{
-		DownloadFileFunc: func(remotePath, localPath string) error {
-			if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
-				return err
-			}
-			return os.WriteFile(localPath, correctedBytes, 0640)
-		},
-		MarkFileAsProcessedFunc: func(remotePath string) error { return nil },
-	}
-
-	loader := &mockFileLoader{
-		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
-			return &models.FileLoadState{
-				LogicalKey:    logicalKey,
-				RemotePath:    "/response/P13/response.txt",
-				RequestedDate: "2024-12-01",
-				SourceFolder:  "P13/P13",
-				ContentHash:   hex.EncodeToString(oldHash[:]),
-				TransactionManifest: map[string][]int64{
-					"tx_document_open_42": {2},
+	for name, tc := range map[string]struct {
+		content []byte
+		date    string
+		state   *models.FileLoadState
+	}{
+		"another date":              {content: content, date: "2024-12-02"},
+		"another date, hash match":  {content: content, date: "2024-12-02", state: &models.FileLoadState{ContentHash: hex.EncodeToString(hash[:])}},
+		"mixed file, requested day": {content: mixed, date: "2024-12-01"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loads, marks := 0, 0
+			ftpMock := &ftpclient.MockClient{
+				DownloadFileFunc: func(remotePath, localPath string) error {
+					if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
+						return err
+					}
+					return os.WriteFile(localPath, tc.content, 0640)
 				},
-			}, nil
-		},
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
-			reconcileCalls++
-			gotSourceFolder = fileState.SourceFolder
-			gotManifest = staleManifest
-			return nil
-		},
-	}
-
-	_, err = processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "response.txt", folder, "2024-12-01", logger)
-	if err != nil {
-		t.Fatalf("processFile() unexpected error: %v", err)
-	}
-	if reconcileCalls != 1 {
-		t.Fatalf("LoadFileDataWithReconcile() calls = %d, want 1", reconcileCalls)
-	}
-	if gotSourceFolder != "P13/P13" {
-		t.Fatalf("source folder = %q, want %q", gotSourceFolder, "P13/P13")
-	}
-	if len(gotManifest["tx_document_open_42"]) != 1 || gotManifest["tx_document_open_42"][0] != 2 {
-		t.Fatalf("stale manifest = %+v, want previous record manifest", gotManifest)
+				MarkFileAsProcessedFunc: func(remotePath string) error { marks++; return nil },
+			}
+			loader := &mockFileLoader{
+				getFileLoadState: func(context.Context, string) (*models.FileLoadState, error) { return tc.state, nil },
+				loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error {
+					loads++
+					return nil
+				},
+			}
+			_, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, tc.date, logger)
+			if stageForFileError(err) != "response_date_mismatch" {
+				t.Fatalf("processFile() err = %v, want response_date_mismatch", err)
+			}
+			if loads != 0 || marks != 0 {
+				t.Fatalf("loads = %d, marks = %d, want none", loads, marks)
+			}
+		})
 	}
 }
 
-func TestProcessFileDoesNotReconcileDifferentRequestedDates(t *testing.T) {
-	localDir := t.TempDir()
-	folder := models.KassaFolder{
-		KassaCode:    "P13",
-		FolderName:   "P13",
-		ResponsePath: "/response/P13",
-	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	originalPath := filepath.Join(findRepoRoot(t), "data", "response.txt")
-	originalBytes, err := os.ReadFile(originalPath)
+// Перезаливка с меньшим числом строк (вплоть до одной шапки) ничего не удаляет:
+// в загрузчик уходит только новый файл, пропавшие id пишутся в лог stale_rows_kept.
+func TestProcessFileKeepsRowsMissingFromReupload(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	original, err := os.ReadFile(filepath.Join(findRepoRoot(t), "data", "response.txt"))
 	if err != nil {
-		t.Fatalf("ReadFile() unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	reconcileCalls := 0
-	ftpMock := &ftpclient.MockClient{
-		DownloadFileFunc: func(remotePath, localPath string) error {
-			if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
-				return err
-			}
-			return os.WriteFile(localPath, originalBytes, 0640)
-		},
-		MarkFileAsProcessedFunc: func(remotePath string) error { return nil },
-	}
-	loader := &mockFileLoader{
-		getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
-			return nil, nil
-		},
-		loadFileDataWithReconcile: func(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
-			reconcileCalls++
-			if len(staleManifest) != 0 {
-				t.Fatalf("staleManifest = %+v, want empty for different requested date", staleManifest)
-			}
-			return nil
-		},
+	lines := strings.SplitAfter(string(original), "\n")
+	headerOnly := []byte(strings.Join(lines[:3], ""))
+	var shorter []byte
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "2;") {
+			shorter = append(shorter, line...)
+		}
 	}
 
-	_, err = processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: localDir}, "response.txt", folder, "2024-12-02", logger)
-	if err != nil {
-		t.Fatalf("processFile() unexpected error: %v", err)
+	for name, tc := range map[string]struct {
+		content   []byte
+		wantLoads int
+	}{
+		"fewer rows":  {content: shorter, wantLoads: 1},
+		"header only": {content: headerOnly, wantLoads: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			loads := 0
+			ftpMock := &ftpclient.MockClient{
+				DownloadFileFunc: func(remotePath, localPath string) error {
+					if err := os.MkdirAll(filepath.Dir(localPath), 0750); err != nil {
+						return err
+					}
+					return os.WriteFile(localPath, tc.content, 0640)
+				},
+				MarkFileAsProcessedFunc: func(remotePath string) error { return nil },
+			}
+			loader := &mockFileLoader{
+				getFileLoadState: func(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
+					return &models.FileLoadState{
+						LogicalKey:          logicalKey,
+						RequestedDate:       "2024-12-01",
+						SourceFolder:        "P13/P13",
+						ContentHash:         "old",
+						TransactionManifest: map[string][]int64{"tx_document_open_42": {2, 7}},
+					}, nil
+				},
+				loadFileDataWithState: func(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+					loads++
+					return nil
+				},
+			}
+			if _, err := processFile(context.Background(), ftpMock, loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger); err != nil {
+				t.Fatalf("processFile() unexpected error: %v", err)
+			}
+			if loads != tc.wantLoads {
+				t.Fatalf("loads = %d, want %d", loads, tc.wantLoads)
+			}
+			if !strings.Contains(logs.String(), `"event":"stale_rows_kept"`) || !strings.Contains(logs.String(), `"table":"tx_document_open_42"`) {
+				t.Fatalf("stale_rows_kept not logged: %s", logs.String())
+			}
+		})
 	}
-	if reconcileCalls != 1 {
-		t.Fatalf("LoadFileDataWithReconcile() calls = %d, want 1", reconcileCalls)
+}
+
+// Совпадение id с уже загруженной строкой другой даты: файл в карантин, папка работает дальше.
+func TestProcessFileQuarantinesDateCollision(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	samplePath := filepath.Join(findRepoRoot(t), "data", "response.txt")
+	loads := 0
+	ftpMock := &ftpclient.MockClient{
+		DownloadFileFunc: func(remotePath, localPath string) error { return copyFile(samplePath, localPath) },
+	}
+	loader := &mockFileLoader{
+		loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error {
+			loads++
+			return fmt.Errorf("%w: tx_document_open_42 id 2 already loaded for 2024-11-30", repository.ErrTxIDDateCollision)
+		},
+	}
+	cfg := &models.Config{LocalDir: t.TempDir()}
+	if _, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger); stageForFileError(err) != "tx_id_date_collision" {
+		t.Fatalf("first run err = %v, want tx_id_date_collision", err)
+	}
+	if _, err := processFile(context.Background(), ftpMock, loader, cfg, "response.txt", folder, "2024-12-01", logger); stageForFileError(err) != "file_quarantined" {
+		t.Fatalf("second run err = %v, want file_quarantined", err)
+	}
+	if loads != 1 {
+		t.Fatalf("loads = %d, want 1", loads)
 	}
 }
 

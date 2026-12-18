@@ -32,7 +32,7 @@
 - Назначение `etl_file_load_state`:
   - хранить durable-состояние успешно зафиксированной загрузки логического файла;
   - предотвращать повторную загрузку одного и того же `response.txt`: если commit прошел, а пометка файла на FTP не удалась, следующий запуск по совпавшему `content_hash` только финализирует FTP;
-  - хранить последний `content_hash` и `transaction_manifest` для корректного reconcile исправленных переотгрузок одной и той же даты.
+  - хранить последний `content_hash` и `transaction_manifest` чтобы при повторной выгрузке той же даты писать в лог `stale_rows_kept` id, пропавшие из файла. Сами строки не удаляются.
 - Ключ записи в `etl_file_load_state` - `logical_key`:
   - формат: `<remote_path>|<requested_date>`
   - пример: `/response/L32/L32_INTER/response.txt|2026-03-23`
@@ -45,7 +45,7 @@
   - `transaction_manifest` JSONB
   - `updated_at` TIMESTAMPTZ
 - Назначение `etl_file_parse_failures` (карантин):
-  - файл, который не удалось распарсить, попадает сюда по ключу `(logical_key, content_hash)` и при следующих запусках не разбирается повторно (`file_quarantined` в отчете);
+  - файл, который не удалось распарсить, или файл, чьи id уже загружены за другую дату (`tx_id_date_collision`), попадает сюда по ключу `(logical_key, content_hash)` и при следующих запусках не разбирается повторно (`file_quarantined` в отчете);
   - исправленная переотгрузка с другим содержимым обрабатывается как обычно;
   - чтобы повторить то же содержимое (например, после исправления парсера), удалите строку:
     `DELETE FROM etl_file_parse_failures WHERE logical_key = '<remote_path>|<date>';`

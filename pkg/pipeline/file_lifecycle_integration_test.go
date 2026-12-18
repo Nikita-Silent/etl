@@ -135,9 +135,9 @@ func TestIntegration_RecoversCommitBeforeFTPFinalize(t *testing.T) {
 	}
 }
 
-// Касса переотгрузила тот же файл за ту же дату с исправлением: строки, которых
-// больше нет в файле, удаляются, остальные обновляются.
-func TestIntegration_ReconcilesCorrectedReupload(t *testing.T) {
+// Касса переотгрузила файл за ту же дату без части строк: ничего не удаляется,
+// оставшиеся строки обновляются. Ответ за другую дату отклоняется до загрузки.
+func TestIntegration_ReuploadKeepsMissingRows(t *testing.T) {
 	env := newLifecycleEnv(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	original := sampleResponse(t)
@@ -154,43 +154,65 @@ func TestIntegration_ReconcilesCorrectedReupload(t *testing.T) {
 		t.Fatalf("initial rows = %d, want 2", got)
 	}
 
-	// Исправленная выгрузка: без одной регистрации товара (id 6) и одного открытия документа (id 2).
-	var corrected []string
+	// Повторная выгрузка без одной регистрации товара (id 6) и одного открытия документа (id 2).
+	var shorter []string
 	for _, line := range strings.Split(string(original), "\n") {
 		if strings.HasPrefix(line, "6;") || strings.HasPrefix(line, "2;") {
 			continue
 		}
-		corrected = append(corrected, line)
+		shorter = append(shorter, line)
 	}
-	content = []byte(strings.Join(corrected, "\n"))
+	content = []byte(strings.Join(shorter, "\n"))
 
 	outcome, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-01", logger)
 	if err != nil {
-		t.Fatalf("corrected reupload: %v", err)
+		t.Fatalf("reupload: %v", err)
 	}
 	if outcome.Recovered || outcome.LoadedTransactions != 23 {
 		t.Fatalf("reupload outcome = %+v, want fresh load of 23 rows", outcome)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 1 {
-		t.Fatalf("item registrations after reupload = %d, want 1", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 2 {
+		t.Fatalf("item registrations after reupload = %d, want 2 (nothing deleted)", got)
 	}
-	if got := env.count(t, "tx_document_open_42"); got != 1 {
-		t.Fatalf("document opens after reupload = %d, want 1", got)
-	}
-	var stale int
-	if err := env.pool.QueryRow(context.Background(),
-		"SELECT COUNT(*) FROM tx_item_registration_1_11 WHERE source_folder = $1 AND transaction_id_unique = 6", env.source).Scan(&stale); err != nil {
-		t.Fatalf("query stale row: %v", err)
-	}
-	if stale != 0 {
-		t.Fatal("stale row 6 must be deleted after corrected reupload")
+	if got := env.count(t, "tx_document_open_42"); got != 2 {
+		t.Fatalf("document opens after reupload = %d, want 2 (nothing deleted)", got)
 	}
 
-	// Другая дата не трогает данные первой.
-	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger); err != nil {
-		t.Fatalf("load for another date: %v", err)
+	// Тот же ответ, запрошенный под другой датой, не грузится.
+	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger); stageForFileError(err) != "response_date_mismatch" {
+		t.Fatalf("load for another date: err = %v, want response_date_mismatch", err)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 1 {
-		t.Fatalf("rows after loading another date = %d, want 1", got)
+}
+
+// Те же id той же папки пришли за другую дату (например, после сброса БД кассы):
+// файл уходит в карантин целиком, строки первой даты не затираются.
+func TestIntegration_DateCollisionQuarantinesFile(t *testing.T) {
+	env := newLifecycleEnv(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var markErr error
+	markCalls := 0
+	content := sampleResponse(t)
+	ftp := ftpServing(&content, &markErr, &markCalls)
+	cfg := &models.Config{LocalDir: t.TempDir()}
+
+	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-01", logger); err != nil {
+		t.Fatalf("initial load: %v", err)
+	}
+	content = []byte(strings.ReplaceAll(string(content), ";01.12.2024;", ";02.12.2024;"))
+
+	_, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger)
+	if stageForFileError(err) != "tx_id_date_collision" {
+		t.Fatalf("colliding load: err = %v, want tx_id_date_collision", err)
+	}
+	var moved int
+	if err := env.pool.QueryRow(context.Background(),
+		"SELECT COUNT(*) FROM tx_item_registration_1_11 WHERE source_folder = $1 AND transaction_date <> '2024-12-01'", env.source).Scan(&moved); err != nil {
+		t.Fatalf("query rows: %v", err)
+	}
+	if moved != 0 || env.count(t, "tx_item_registration_1_11") != 2 {
+		t.Fatalf("rows of 2024-12-01 changed: %d moved", moved)
+	}
+	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger); stageForFileError(err) != "file_quarantined" {
+		t.Fatalf("second colliding load: err = %v, want file_quarantined", err)
 	}
 }

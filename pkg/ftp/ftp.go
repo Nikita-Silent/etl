@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -299,7 +300,8 @@ func (c *Client) UploadFile(localPath, remotePath string) error {
 	return nil
 }
 
-// CreateRequestFile creates a request.txt file with specified date range
+// CreateRequestFile creates a unique local request file with specified date range;
+// it is uploaded to FTP as request.txt
 func CreateRequestFile(localDir string, date string) (string, error) {
 	// Parse the date string (expected format: YYYY-MM-DD)
 	var requestDate string
@@ -318,16 +320,20 @@ func CreateRequestFile(localDir string, date string) (string, error) {
 	// Create request content
 	requestContent := fmt.Sprintf("$$$TRANSACTIONSBYDATERANGE\n%s; %s", requestDate, requestDate)
 
-	// Create local file path
-	requestPath := filepath.Join(localDir, "request.txt")
-
-	// Create local directory if it doesn't exist
 	if err := os.MkdirAll(localDir, 0750); err != nil {
 		return "", fmt.Errorf("failed to create local directory: %w", err)
 	}
 
-	// Write request file
-	if err := os.WriteFile(requestPath, []byte(requestContent), 0600); err != nil {
+	// Свой временный файл на каждый запрос: горутины папок, loader и webhook-server
+	// делят LOCAL_DIR и иначе перезаписывают и удаляют общий request.txt.
+	file, err := os.CreateTemp(localDir, "request-*.txt")
+	if err != nil {
+		return "", fmt.Errorf("failed to create request file: %w", err)
+	}
+	requestPath := file.Name()
+	_, writeErr := file.WriteString(requestContent)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(requestPath)
 		return "", fmt.Errorf("failed to write request file: %w", err)
 	}
 

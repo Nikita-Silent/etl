@@ -119,3 +119,16 @@ func TestWaitForResponseFiles_ListError(t *testing.T) {
 		t.Fatal("expected list error")
 	}
 }
+
+func TestWaitForResponseFiles_GrowingUntilDeadlineIsNotStable(t *testing.T) {
+	size := uint64(0)
+	mock := &ftpclient.MockClient{
+		ListFilesFunc: func(path string) ([]*ftplib.Entry, error) {
+			size += 10
+			return []*ftplib.Entry{file("response.txt", size)}, nil
+		},
+	}
+	if _, _, _, err := waitForResponseFiles(context.Background(), mock, "/response/P13", 20*time.Millisecond, time.Millisecond); !errors.Is(err, errResponseNotStable) {
+		t.Fatalf("waitForResponseFiles() error = %v, want errResponseNotStable", err)
+	}
+}

@@ -53,8 +53,8 @@ func (p ParsedTransactions) Details() []TableCount {
 	return details
 }
 
-// Manifest возвращает transaction_id_unique строк по таблицам — для reconcile
-// исправленных переотгрузок.
+// Manifest возвращает transaction_id_unique строк по таблицам: проверка совпадения id
+// с другой датой и лог stale_rows_kept при повторной выгрузке.
 func (p ParsedTransactions) Manifest() map[string][]int64 {
 	manifest := make(map[string][]int64, len(p))
 	for table, rows := range p {

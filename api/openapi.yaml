@@ -109,7 +109,7 @@ paths:
                 value:
                   date: "2024-12-01"
               withoutDate:
-                summary: Без даты (текущая дата)
+                summary: Без даты (вчерашняя дата)
                 value: {}
       responses:
         '202':
@@ -381,7 +381,7 @@ components:
         date:
           type: string
           format: date
-          description: Дата в формате YYYY-MM-DD. Если не указана, используется текущая дата.
+          description: Дата в формате YYYY-MM-DD. Если не указана, используется вчерашняя дата. Сегодняшняя и будущие даты дают 400.
           example: "2024-12-01"
       additionalProperties: false
 

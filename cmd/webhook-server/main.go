@@ -99,9 +99,12 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Валидируем дату используя validation framework
+	// Сегодняшнюю дату не грузим: до закрытия смены ответ неполный, а строки,
+	// которые касса потом уберёт, остались бы в БД (удалений при перезаливке нет).
+	today := time.Now().Format("2006-01-02")
 	date := req.Date
 	if date == "" {
-		date = time.Now().Format("2006-01-02")
+		date = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	} else {
 		// Создаем композитный валидатор для даты
 		dateValidator := validation.NewComposite(
@@ -117,6 +120,11 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 			)
 			logAPIRequestRejected(ctx, log, audit, http.StatusBadRequest, "invalid_date", "date", date)
 			http.Error(w, fmt.Sprintf("Invalid date: %v", err), http.StatusBadRequest)
+			return
+		}
+		if date >= today {
+			logAPIRequestRejected(ctx, log, audit, http.StatusBadRequest, "invalid_date", "date", date)
+			http.Error(w, "Invalid date: date must be before today", http.StatusBadRequest)
 			return
 		}
 	}

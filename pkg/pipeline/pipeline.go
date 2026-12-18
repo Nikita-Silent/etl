@@ -22,7 +22,7 @@ import (
 
 type fileLoader interface {
 	LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error
-	LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error
+	LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
 	GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error)
 	RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error
@@ -504,6 +504,8 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 	if err != nil {
 		if ctx.Err() != nil {
 			recordError("response_wait_canceled", "", folder.ResponsePath, err)
+		} else if errors.Is(err, errResponseNotStable) {
+			recordError("response_not_stable", "", folder.ResponsePath, err)
 		} else {
 			recordError("response_list_failed", "", folder.ResponsePath, err)
 		}
@@ -636,6 +638,28 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		return outcome, newStagedFileError("empty_response", errors.New("response file is empty"))
 	}
 
+	// До быстрого пути по хешу: опоздавший ответ за другую дату не должен ни
+	// грузиться под этой датой, ни финализироваться.
+	wantDate, err := time.Parse("2006-01-02", requestedDate)
+	if err != nil {
+		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("invalid requested date %q: %w", requestedDate, err))
+	}
+	foreignDate, foreignRows, err := parser.ForeignDates(localPath, wantDate.Format("02.01.2006"))
+	if err != nil {
+		return outcome, newStagedFileError("file_parse_error", fmt.Errorf("failed to read response dates: %w", err))
+	}
+	if foreignRows > 0 {
+		logger.WarnContext(ctx, "Response contains rows for another date, file is not loaded",
+			"file", filename,
+			"remote_path", remotePath,
+			"requested_date", requestedDate,
+			"foreign_date", foreignDate,
+			"foreign_rows", foreignRows,
+			"event", "response_date_mismatch",
+		)
+		return outcome, newStagedFileError("response_date_mismatch", fmt.Errorf("%d rows have date %q, requested %s", foreignRows, foreignDate, requestedDate))
+	}
+
 	sourceFolder := folder.KassaCode + "/" + folder.FolderName
 	contentHash, err := hashLocalFile(localPath)
 	if err != nil {
@@ -715,20 +739,12 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		"event", "transactions_found",
 	)
 
-	staleManifest := map[string][]int64(nil)
-	if dbState != nil && dbState.ContentHash != contentHash {
-		staleManifest = dbState.TransactionManifest
-		logger.InfoContext(ctx, "Detected corrected reupload, reconciling stale rows before reload",
-			"file", filename,
-			"remote_path", remotePath,
-			"previous_hash", dbState.ContentHash,
-			"current_hash", contentHash,
-			"event", "file_reupload_reconcile",
-		)
+	if dbState != nil {
+		logStaleRowsKept(ctx, logger, dbState, manifest)
 	}
 
 	// Загружаем данные в базу данных только если есть транзакции
-	if transactionCount > 0 || len(staleManifest) > 0 {
+	if transactionCount > 0 {
 		// Создаем отдельный контекст для загрузки данных с увеличенным таймаутом
 		// Сохраняем родительский контекст для корректной propagation отмены
 		loadCtx, loadCancel := context.WithTimeout(ctx, cfg.EffectivePipelineLoadTimeout())
@@ -742,7 +758,22 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 			ContentHash:         contentHash,
 			TransactionManifest: manifest,
 		}
-		if err := loader.LoadFileDataWithReconcile(loadCtx, durableState, staleManifest, transactions); err != nil {
+		if err := loader.LoadFileDataWithState(loadCtx, durableState, transactions); err != nil {
+			if errors.Is(err, repository.ErrTxIDDateCollision) {
+				// Карантин файла, а не остановка папки: остальные файлы и даты грузятся дальше.
+				failure := models.FileParseFailure{
+					LogicalKey:    logicalKey,
+					ContentHash:   contentHash,
+					RemotePath:    remotePath,
+					RequestedDate: requestedDate,
+					SourceFolder:  sourceFolder,
+					LastError:     err.Error(),
+				}
+				if recordErr := loader.RecordFileParseFailure(ctx, failure); recordErr != nil {
+					return outcome, newStagedFileError("tx_id_date_collision", fmt.Errorf("%w (also failed to persist quarantine: %v)", err, recordErr))
+				}
+				return outcome, newStagedFileError("tx_id_date_collision", err)
+			}
 			return outcome, newStagedFileError("file_load_error", fmt.Errorf("failed to load data: %w", err))
 		}
 		logger.InfoContext(ctx, "Successfully loaded transactions into database",
@@ -767,6 +798,33 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 	return outcome, nil
 }
 
+// logStaleRowsKept пишет id, которые были в прошлой загрузке этого файла, но пропали
+// из новой. Строки остаются в БД; лог отвечает, убирают ли кассы строки при повторной выгрузке.
+func logStaleRowsKept(ctx context.Context, logger *slog.Logger, previous *models.FileLoadState, current map[string][]int64) {
+	for tableName, oldIDs := range previous.TransactionManifest {
+		present := make(map[int64]bool, len(current[tableName]))
+		for _, id := range current[tableName] {
+			present[id] = true
+		}
+		var kept []int64
+		for _, id := range oldIDs {
+			if !present[id] {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) > 0 {
+			logger.WarnContext(ctx, "Rows missing from reloaded file are kept in the database",
+				"source_folder", previous.SourceFolder,
+				"requested_date", previous.RequestedDate,
+				"table", tableName,
+				"stale_rows", len(kept),
+				"stale_ids", kept,
+				"event", "stale_rows_kept",
+			)
+		}
+	}
+}
+
 // removeFile удаляет файл, игнорируя ошибки
 func removeFile(path string) error {
 	return os.Remove(path)
@@ -775,8 +833,9 @@ func removeFile(path string) error {
 // waitForResponseFiles опрашивает папку ответов каждые pollInterval, но не дольше maxWait.
 // Возвращается, как только набор необработанных файлов непуст и не изменился
 // (имена и размеры) между двумя опросами подряд — то есть касса дописала ответ.
-// Если за maxWait набор так и не стабилизировался, возвращает результат последнего
-// опроса (как раньше после фиксированной паузы).
+// Если за maxWait файлы есть, но набор так и не стабилизировался, возвращает
+// errResponseNotStable: недописанный ответ не грузим. maxWait=0 — один опрос,
+// его результат считаем стабильным.
 func waitForResponseFiles(ctx context.Context, ftpClient ftp.FTPClient, responsePath string, maxWait, pollInterval time.Duration) ([]*ftplib.Entry, []*ftplib.Entry, int, error) {
 	deadline := time.Now().Add(maxWait)
 	previous := ""
@@ -795,6 +854,9 @@ func waitForResponseFiles(ctx context.Context, ftpClient ftp.FTPClient, response
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			if len(responseFiles) > 0 && maxWait > 0 {
+				return allFiles, responseFiles, skipped, errResponseNotStable
+			}
 			return allFiles, responseFiles, skipped, nil
 		}
 
@@ -807,6 +869,8 @@ func waitForResponseFiles(ctx context.Context, ftpClient ftp.FTPClient, response
 		}
 	}
 }
+
+var errResponseNotStable = errors.New("response files still changing at wait deadline")
 
 func responseFilesSignature(files []*ftplib.Entry) string {
 	parts := make([]string, 0, len(files))

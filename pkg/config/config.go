@@ -49,7 +49,7 @@ func LoadConfig() (*models.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	waitDelayMinutes, err := loader.getEnvAsIntStrict("WAIT_DELAY_MINUTES", 1)
+	waitDelayMinutes, err := loader.getEnvAsIntStrict("WAIT_DELAY_MINUTES", 5)
 	if err != nil {
 		return nil, err
 	}

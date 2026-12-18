@@ -17,6 +17,8 @@ type fakeTx struct {
 	commitCalls   int
 	rollbackCalls int
 	execSQL       []string
+	querySQL      []string
+	collision     string // таблица, в которой проверка даты находит чужую строку
 }
 
 func (f *fakeTx) Begin(ctx context.Context) (pgx.Tx, error) { return f, nil }
@@ -43,8 +45,14 @@ func (f *fakeTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn
 func (f *fakeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return nil, nil
 }
-func (f *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row { return nil }
-func (f *fakeTx) Conn() *pgx.Conn                                               { return nil }
+func (f *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	f.querySQL = append(f.querySQL, sql)
+	if f.collision != "" && strings.Contains(sql, f.collision) {
+		return fakeRow{id: 2, date: "2024-11-30"}
+	}
+	return fakeRow{err: pgx.ErrNoRows}
+}
+func (f *fakeTx) Conn() *pgx.Conn { return nil }
 
 type loaderDBMock struct {
 	beginTxFunc     func(ctx context.Context) (pgx.Tx, error)
@@ -362,47 +370,65 @@ func TestLoadFileDataStopsOnNonRetryableErrors(t *testing.T) {
 	}
 }
 
-func TestLoadFileDataWithReconcileDeletesStaleRowsDeterministically(t *testing.T) {
-	loadOrder := make([]string, 0, 2)
-	tx := &fakeTx{}
-	loader := newLoaderWithDB(&loaderDBMock{
-		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
-			return tx, nil
-		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
-			loadOrder = append(loadOrder, tableName)
-			return nil
-		},
-	})
-	loader.policy = retryPolicy{maxRetries: 1, initialBackoff: 0, maxBackoff: 0}
+type fakeRow struct {
+	id   int64
+	date string
+	err  error
+}
 
-	staleManifest := map[string][]int64{
-		"tx_special_price_3":        {10},
-		"tx_bonus_accrual_9":        {20},
-		"tx_item_registration_1_11": {},
+func (r fakeRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
 	}
+	*dest[0].(*int64) = r.id
+	*dest[1].(*string) = r.date
+	return nil
+}
+
+func TestLoadFileDataWithStateNeverDeletes(t *testing.T) {
+	tx := &fakeTx{}
+	loader := newLoaderWithDB(&loaderDBMock{beginTxFunc: func(ctx context.Context) (pgx.Tx, error) { return tx, nil }})
+	loader.policy = retryPolicy{maxRetries: 1}
 	transactions := models.ParsedTransactions{
 		"tx_special_price_3": {models.TxSpecialPrice3{TransactionIDUnique: 11}},
 		"tx_bonus_accrual_9": {models.TxBonusAccrual9{TransactionIDUnique: 21}},
 	}
+	state := &models.FileLoadState{LogicalKey: "/response/P13/response.txt|2024-12-01", SourceFolder: "P13/P13", RequestedDate: "2024-12-01"}
 
-	if err := loader.LoadFileDataWithReconcile(context.Background(), &models.FileLoadState{LogicalKey: "/response/P13/response.txt|2024-12-01", SourceFolder: "P13/P13"}, staleManifest, transactions); err != nil {
-		t.Fatalf("LoadFileDataWithReconcile() unexpected error: %v", err)
+	if err := loader.LoadFileDataWithState(context.Background(), state, transactions); err != nil {
+		t.Fatalf("LoadFileDataWithState() unexpected error: %v", err)
 	}
-	if len(tx.execSQL) != 3 {
-		t.Fatalf("Exec() calls = %d, want 3", len(tx.execSQL))
+	if len(tx.querySQL) != 2 || !strings.Contains(tx.querySQL[0], "tx_bonus_accrual_9") || !strings.Contains(tx.querySQL[1], "tx_special_price_3") {
+		t.Fatalf("collision checks = %v, want one per table in order", tx.querySQL)
 	}
-	if !strings.Contains(tx.execSQL[0], "tx_bonus_accrual_9") || !strings.Contains(tx.execSQL[1], "tx_special_price_3") {
-		t.Fatalf("Exec() order = %v, want bonus then special", tx.execSQL)
+	if len(tx.execSQL) != 1 || !strings.Contains(tx.execSQL[0], "etl_file_load_state") {
+		t.Fatalf("Exec() = %v, want only etl_file_load_state upsert", tx.execSQL)
 	}
-	if !strings.Contains(tx.execSQL[2], "etl_file_load_state") {
-		t.Fatalf("Exec() final statement = %q, want etl_file_load_state upsert", tx.execSQL[2])
+	if tx.commitCalls != 1 {
+		t.Fatalf("commit calls = %d, want 1", tx.commitCalls)
 	}
-	wantLoadOrder := []string{"tx_bonus_accrual_9", "tx_special_price_3"}
-	for i := range wantLoadOrder {
-		if loadOrder[i] != wantLoadOrder[i] {
-			t.Fatalf("load order = %v, want %v", loadOrder, wantLoadOrder)
-		}
+}
+
+func TestLoadFileDataWithStateRejectsDateCollision(t *testing.T) {
+	tx := &fakeTx{collision: "tx_special_price_3"}
+	loads := 0
+	loader := newLoaderWithDB(&loaderDBMock{
+		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) { return tx, nil },
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
+			loads++
+			return nil
+		},
+	})
+	loader.policy = retryPolicy{maxRetries: 3}
+	transactions := models.ParsedTransactions{"tx_special_price_3": {models.TxSpecialPrice3{TransactionIDUnique: 2}}}
+	state := &models.FileLoadState{SourceFolder: "P13/P13", RequestedDate: "2024-12-01"}
+
+	err := loader.LoadFileDataWithState(context.Background(), state, transactions)
+	if !errors.Is(err, ErrTxIDDateCollision) {
+		t.Fatalf("LoadFileDataWithState() err = %v, want ErrTxIDDateCollision", err)
+	}
+	if loads != 0 || tx.commitCalls != 0 || len(tx.querySQL) != 1 {
+		t.Fatalf("loads = %d, commits = %d, checks = %d; want no load, no commit, no retry", loads, tx.commitCalls, len(tx.querySQL))
 	}
 }
 

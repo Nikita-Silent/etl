@@ -616,11 +616,22 @@ func TestWebhookHandler_DefaultDate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if payload.Date == "" {
-		t.Fatalf("expected date to be set")
+	if want := time.Now().AddDate(0, 0, -1).Format("2006-01-02"); payload.Date != want {
+		t.Fatalf("default date = %q, want yesterday %q", payload.Date, want)
 	}
-	if _, err := time.Parse("2006-01-02", payload.Date); err != nil {
-		t.Fatalf("expected YYYY-MM-DD date, got %s", payload.Date)
+}
+
+func TestWebhookHandler_RejectsToday(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(`{"date":"`+time.Now().Format("2006-01-02")+`"}`))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for today, got %d", rec.Code)
 	}
 }
 

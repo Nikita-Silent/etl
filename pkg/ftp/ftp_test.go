@@ -3,6 +3,7 @@ package ftp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,31 @@ func TestCreateRequestFile(t *testing.T) {
 				t.Errorf("CreateRequestFile() content = %q, want %q", string(content), tt.wantContent)
 			}
 		})
+	}
+}
+
+// Параллельные запросы с разными датами не делят один локальный файл.
+func TestCreateRequestFileUniquePerRequest(t *testing.T) {
+	dir := t.TempDir()
+	first, err := CreateRequestFile(dir, "2024-12-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateRequestFile(dir, "2024-12-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("both requests use %s", first)
+	}
+	for path, want := range map[string]string{first: "01.12.2024", second: "02.12.2024"} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(content), want) {
+			t.Fatalf("%s = %q, want date %s", path, content, want)
+		}
 	}
 }
 

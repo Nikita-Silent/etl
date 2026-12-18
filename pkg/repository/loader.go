@@ -78,14 +78,20 @@ func isRetryableError(err error) bool {
 // LoadFileData loads all transaction data from a file into the database
 // Implements retry logic with exponential backoff for deadlock errors
 func (l *Loader) LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error {
-	return l.loadFileData(ctx, nil, nil, transactions)
+	return l.loadFileData(ctx, nil, transactions)
 }
 
-func (l *Loader) LoadFileDataWithReconcile(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
-	return l.loadFileData(ctx, fileState, staleManifest, transactions)
+// LoadFileDataWithState загружает файл и в той же транзакции сохраняет его состояние.
+// Строки, которых нет в новом файле, не удаляются: признака полноты ответа во Frontol нет.
+func (l *Loader) LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+	return l.loadFileData(ctx, fileState, transactions)
 }
 
-func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, staleManifest map[string][]int64, transactions models.ParsedTransactions) error {
+// ErrTxIDDateCollision: строка с тем же (transaction_id_unique, source_folder) уже
+// загружена за другую дату. UPSERT затёр бы её, поэтому файл не грузим.
+var ErrTxIDDateCollision = errors.New("tx_id_date_collision")
+
+func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
 	// Log all transaction types found
 	slog.DebugContext(ctx, "Transaction types found", "event", "transaction_type_scan")
 	for _, detail := range transactions.Details() {
@@ -108,12 +114,10 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 		loadErr := func() error {
 			defer func() { _ = tx.Rollback(ctx) }() // Always rollback on error
 
-			sourceFolder := ""
 			if fileState != nil {
-				sourceFolder = fileState.SourceFolder
-			}
-			if err := l.deleteStaleRows(ctx, tx, sourceFolder, staleManifest); err != nil {
-				return fmt.Errorf("failed to reconcile stale file rows: %w", err)
+				if err := checkDateCollisions(ctx, tx, fileState, transactions); err != nil {
+					return err
+				}
 			}
 
 			for _, tableName := range transactions.Tables() {
@@ -295,33 +299,24 @@ func (l *Loader) PrintStatistics(ctx context.Context, transactions models.Parsed
 	}
 }
 
-func orderedManifestTables(manifest map[string][]int64) []string {
-	tables := make([]string, 0, len(manifest))
-	for tableName, ids := range manifest {
-		if len(ids) == 0 {
+func checkDateCollisions(ctx context.Context, tx pgx.Tx, fileState *models.FileLoadState, transactions models.ParsedTransactions) error {
+	manifest := transactions.Manifest()
+	for _, tableName := range transactions.Tables() {
+		var id int64
+		var loadedDate string
+		err := tx.QueryRow(ctx, fmt.Sprintf(`
+			SELECT transaction_id_unique, COALESCE(transaction_date::text, '')
+			FROM %s
+			WHERE source_folder = $1 AND transaction_id_unique = ANY($2)
+			  AND transaction_date IS DISTINCT FROM $3::date
+			LIMIT 1`, tableName), fileState.SourceFolder, manifest[tableName], fileState.RequestedDate).Scan(&id, &loadedDate)
+		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
-		tables = append(tables, tableName)
-	}
-	sort.Strings(tables)
-	return tables
-}
-
-func (l *Loader) deleteStaleRows(ctx context.Context, tx pgx.Tx, sourceFolder string, manifest map[string][]int64) error {
-	if sourceFolder == "" || len(manifest) == 0 {
-		return nil
-	}
-	for _, tableName := range orderedManifestTables(manifest) {
-		if _, ok := models.TxSchemas[tableName]; !ok {
-			return fmt.Errorf("unknown tx table in stale manifest: %s", tableName)
+		if err != nil {
+			return fmt.Errorf("check date collisions in %s: %w", tableName, err)
 		}
-		ids := manifest[tableName]
-		if len(ids) == 0 {
-			continue
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE source_folder = $1 AND transaction_id_unique = ANY($2)", tableName), sourceFolder, ids); err != nil {
-			return fmt.Errorf("delete stale rows from %s: %w", tableName, err)
-		}
+		return fmt.Errorf("%w: %s id %d already loaded for %s", ErrTxIDDateCollision, tableName, id, loadedDate)
 	}
 	return nil
 }
