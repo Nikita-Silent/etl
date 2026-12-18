@@ -1,8 +1,10 @@
 # Makefile for Frontol ETL Docker deployment
 
-.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci
+.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci lint
 
 GOVULNCHECK_VERSION ?= v1.8.0
+GOLANGCI_LINT_VERSION ?= v2.14.0
+GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # Default target
 help:
@@ -225,7 +227,8 @@ fmt:
 
 # Run linter
 lint:
-	golangci-lint run
+	$(GOLANGCI_LINT) config verify
+	$(GOLANGCI_LINT) run
 
 # Run tests
 test-go:

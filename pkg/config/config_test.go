@@ -44,11 +44,11 @@ func TestGetEnv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Clean up
-			os.Unsetenv(tt.key)
+			_ = os.Unsetenv(tt.key)
 
 			if tt.setEnv {
-				os.Setenv(tt.key, tt.envValue)
-				defer os.Unsetenv(tt.key)
+				_ = os.Setenv(tt.key, tt.envValue)
+				defer func() { _ = os.Unsetenv(tt.key) }()
 			}
 
 			got := getEnv(tt.key, tt.defaultValue)
@@ -113,11 +113,11 @@ func TestGetEnvAsInt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Clean up
-			os.Unsetenv(tt.key)
+			_ = os.Unsetenv(tt.key)
 
 			if tt.setEnv {
-				os.Setenv(tt.key, tt.envValue)
-				defer os.Unsetenv(tt.key)
+				_ = os.Setenv(tt.key, tt.envValue)
+				defer func() { _ = os.Unsetenv(tt.key) }()
 			}
 
 			got := getEnvAsInt(tt.key, tt.defaultValue)
@@ -217,13 +217,13 @@ func TestLoadConfig_Validation(t *testing.T) {
 	origFTPPass := os.Getenv("FTP_PASSWORD")
 	origKassaStructure := os.Getenv("KASSA_STRUCTURE")
 	defer func() {
-		os.Setenv("DB_PASSWORD", origDBPass)
-		os.Setenv("FTP_USER", origFTPUser)
-		os.Setenv("FTP_PASSWORD", origFTPPass)
+		_ = os.Setenv("DB_PASSWORD", origDBPass)
+		_ = os.Setenv("FTP_USER", origFTPUser)
+		_ = os.Setenv("FTP_PASSWORD", origFTPPass)
 		if origKassaStructure == "" {
-			os.Unsetenv("KASSA_STRUCTURE")
+			_ = os.Unsetenv("KASSA_STRUCTURE")
 		} else {
-			os.Setenv("KASSA_STRUCTURE", origKassaStructure)
+			_ = os.Setenv("KASSA_STRUCTURE", origKassaStructure)
 		}
 	}()
 
@@ -270,10 +270,10 @@ func TestLoadConfig_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			os.Setenv("DB_PASSWORD", tt.dbPass)
-			os.Setenv("FTP_USER", tt.ftpUser)
-			os.Setenv("FTP_PASSWORD", tt.ftpPass)
-			os.Setenv("KASSA_STRUCTURE", "P13:P13")
+			_ = os.Setenv("DB_PASSWORD", tt.dbPass)
+			_ = os.Setenv("FTP_USER", tt.ftpUser)
+			_ = os.Setenv("FTP_PASSWORD", tt.ftpPass)
+			_ = os.Setenv("KASSA_STRUCTURE", "P13:P13")
 
 			_, err := LoadConfig()
 
@@ -502,14 +502,14 @@ func TestValidateConfig(t *testing.T) {
 			}
 			for _, key := range envKeys {
 				envBackup[key] = os.Getenv(key)
-				os.Unsetenv(key)
+				_ = os.Unsetenv(key)
 			}
 			defer func() {
 				for _, key := range envKeys {
 					if val, ok := envBackup[key]; ok && val != "" {
-						os.Setenv(key, val)
+						_ = os.Setenv(key, val)
 					} else {
-						os.Unsetenv(key)
+						_ = os.Unsetenv(key)
 					}
 				}
 			}()
@@ -522,13 +522,13 @@ func TestValidateConfig(t *testing.T) {
 				"KASSA_STRUCTURE": "P13:P13",
 			}
 			for k, v := range baseEnv {
-				os.Setenv(k, v)
+				_ = os.Setenv(k, v)
 			}
 
 			// Set test env vars
 			envVars := tt.modifyFn(t)
 			for key, val := range envVars {
-				os.Setenv(key, val)
+				_ = os.Setenv(key, val)
 			}
 
 			// Load and validate config
@@ -558,14 +558,14 @@ func TestLoadFTPConfig_InvalidPorts(t *testing.T) {
 		backup[key] = os.Getenv(key)
 		defer func(k string) {
 			if backup[k] == "" {
-				os.Unsetenv(k)
+				_ = os.Unsetenv(k)
 				return
 			}
-			os.Setenv(k, backup[k])
+			_ = os.Setenv(k, backup[k])
 		}(key)
 	}
 
-	os.Setenv("FTP_PORT", "nope")
+	_ = os.Setenv("FTP_PORT", "nope")
 	if _, err := LoadFTPConfig(); err == nil || !strings.Contains(err.Error(), "FTP_PORT must be a valid integer") {
 		t.Fatalf("LoadFTPConfig() error = %v, want FTP_PORT validation error", err)
 	}

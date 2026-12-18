@@ -21,15 +21,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
-
       # fmt-check, vet (включая -tags=integration), check-go-version,
-      # golangci-lint, go test -race ./..., govulncheck
+      # lint (golangci-lint config verify + run), go test -race ./..., govulncheck.
+      # Версии инструментов закреплены в Makefile.
       - name: Run CI checks
-        run: |
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          make ci
+        run: make ci
 
   integration:
     name: Integration Tests (PostgreSQL)
@@ -76,11 +72,19 @@ jobs:
           DB_NAME: migrate_check
           DB_SSLMODE: disable
         run: |
-          go build -o "$RUNNER_TEMP/migrate" ./cmd/migrate
-          "$RUNNER_TEMP/migrate" up
-          "$RUNNER_TEMP/migrate" down
-          "$RUNNER_TEMP/migrate" up
-          "$RUNNER_TEMP/migrate" version
+          m="$RUNNER_TEMP/migrate"
+          go build -o "$m" ./cmd/migrate
+          # Откат как на проде (§0): на один шаг, затем версия без dirty.
+          "$m" up
+          "$m" step -1
+          out=$("$m" version); echo "$out"
+          echo "$out" | grep -qx "Current version: $(($(ls pkg/migrate/migrations/*.up.sql | wc -l) - 1))"
+          if echo "$out" | grep -q dirty; then exit 1; fi
+          # Полный цикл: все down-миграции применяются.
+          "$m" up
+          "$m" down
+          "$m" up
+          "$m" version
 
       # Падает, если какой-либо интеграционный тест был пропущен.
       - name: Run integration tests

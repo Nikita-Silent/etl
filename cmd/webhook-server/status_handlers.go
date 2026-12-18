@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -18,12 +17,11 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	startTime := time.Now()
 	checks := make(map[string]any)
 	overallStatus := "healthy"
 
-	dbStatus, dbLatency := s.checkDatabase(ctx)
+	dbStatus, dbLatency := s.checkDatabase()
 	checks["database"] = map[string]any{
 		"status":     dbStatus,
 		"latency_ms": dbLatency.Milliseconds(),
@@ -32,7 +30,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
-	ftpStatus, ftpLatency := s.checkFTP(ctx)
+	ftpStatus, ftpLatency := s.checkFTP()
 	checks["ftp"] = map[string]any{
 		"status":     ftpStatus,
 		"latency_ms": ftpLatency.Milliseconds(),
@@ -67,7 +65,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(response)
 }
 
-func (s *Server) checkDatabase(ctx context.Context) (string, time.Duration) {
+func (s *Server) checkDatabase() (string, time.Duration) {
 	start := time.Now()
 	database, err := db.NewPool(s.config)
 	if err != nil {
@@ -77,7 +75,7 @@ func (s *Server) checkDatabase(ctx context.Context) (string, time.Duration) {
 	return "healthy", time.Since(start)
 }
 
-func (s *Server) checkFTP(ctx context.Context) (string, time.Duration) {
+func (s *Server) checkFTP() (string, time.Duration) {
 	start := time.Now()
 	ftpClient, err := ftp.NewClient(s.config)
 	if err != nil {

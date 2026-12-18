@@ -17,7 +17,7 @@ func TestBearerAuthMiddleware_ValidToken(t *testing.T) {
 
 	handler := middleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	req := httptest.NewRequest("GET", "/test", nil)
@@ -38,7 +38,7 @@ func TestBearerAuthMiddleware_InvalidToken(t *testing.T) {
 
 	handler := middleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	req := httptest.NewRequest("GET", "/test", nil)
@@ -59,7 +59,7 @@ func TestBearerAuthMiddleware_MissingHeader(t *testing.T) {
 
 	handler := middleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	req := httptest.NewRequest("GET", "/test", nil)
@@ -79,7 +79,7 @@ func TestBearerAuthMiddleware_InvalidFormat(t *testing.T) {
 
 	handler := middleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	req := httptest.NewRequest("GET", "/test", nil)
@@ -100,7 +100,7 @@ func TestBearerAuthMiddleware_EmptyToken_AllowsAccess(t *testing.T) {
 
 	handler := middleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	req := httptest.NewRequest("GET", "/test", nil)

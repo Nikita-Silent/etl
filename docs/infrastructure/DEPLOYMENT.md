@@ -26,15 +26,46 @@ Frontol ETL может быть развернут в production несколь�
 
 Образы и бинарники никуда не публикуются. CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код.
 
-Релиз — аннотированный git-тег `vX.Y.Z` на коммите `main` с зелёным CI. Образ собирается на прод-машине из исходников тега:
+Раннер `etl` исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors** (`approval_policy: all_external_contributors` в API `actions/permissions/fork-pr-contributor-approval`). Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR.
+
+Релиз — аннотированный git-тег `vX.Y.Z` на коммите `main` с зелёным CI. Образ собирается на прод-машине из исходников тега. Это единственная процедура выката и отката: `git pull`, `docker compose pull` и запуск без `docker-compose.prod.yml` на проде не используются.
+
+`N` ниже — число новых миграций в релизе, `OLD` — версия схемы до выката (`./migrate version`). Ожидаемая версия после выката равна числу файлов `pkg/migrate/migrations/*.up.sql` в теге.
 
 ```bash
-DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"   # только этот набор файлов
+set -a; . ./.env; set +a                                               # DB_* для pg_dump/psql
+
+# 1. Код и образ нового релиза (сервисы ещё работают на старом)
 git fetch --tags && git checkout vX.Y.Z
-$DC build && $DC up -d   # migrate отрабатывает до старта сервисов
+$DC build
+
+# 2. Миграции и их откат на копии схемы прода
+pg_dump -h "$DB_HOST" -U "$DB_USER" --schema-only "$DB_NAME" > /tmp/schema.sql
+pg_dump -h "$DB_HOST" -U "$DB_USER" --data-only -t schema_migrations "$DB_NAME" >> /tmp/schema.sql
+createdb -h "$DB_HOST" -U "$DB_USER" migcheck && psql -h "$DB_HOST" -U "$DB_USER" -q migcheck < /tmp/schema.sql
+$DC run --rm -e DB_NAME=migcheck migrate ./migrate up
+$DC run --rm -e DB_NAME=migcheck migrate ./migrate step -N
+$DC run --rm -e DB_NAME=migcheck migrate ./migrate version   # должно быть OLD и без "dirty"
+dropdb -h "$DB_HOST" -U "$DB_USER" migcheck
+
+# 3. Выкат: migrate отрабатывает до старта сервисов
+$DC up -d
+$DC run --rm migrate ./migrate version                       # новая версия, без "dirty"
 ```
 
-Откат: `git checkout` предыдущего тега и те же команды. Если новый релиз добавил миграции, сначала остановить `webhook-server` и откатить их текущим бинарём: `$DC run --rm migrate ./migrate step -N` (не `migrate down`: он откатывает все миграции).
+**Откат.** Сначала схема, потом код:
+
+```bash
+$DC stop webhook-server
+$DC run --rm migrate ./migrate step -N    # текущим (новым) образом: старый не знает новых версий
+$DC run --rm migrate ./migrate version    # должно быть OLD и без "dirty", иначе не продолжать
+git checkout vPREV && $DC build && $DC up -d
+```
+
+Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными. Если `N` = 0, шаги с миграциями пропускаются.
+
+**Первый выкат цепочки ETL hardening** (спека в PR #24, §0) делается только после PR 4. До перезагрузки истории `SCHEDULE_TIME` остаётся пустым, после неё задаётся.
 
 ---
 
@@ -84,16 +115,7 @@ docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 
 ### Обновление версии
 
-```bash
-# 1. Загрузить новую версию
-docker-compose pull
-
-# 2. Пересоздать контейнеры
-docker-compose up -d
-
-# 3. Проверить логи
-docker-compose logs -f webhook-server
-```
+Только по процедуре из раздела [Релизы и выкат](#-релизы-и-выкат).
 
 ---
 
@@ -539,11 +561,9 @@ DB_SSLMODE=require
 
 ### 5. Регулярные обновления
 
-```bash
-# Обновление Docker образов
-docker-compose pull
-docker-compose up -d
+Новые версии приложения — только по процедуре из раздела [Релизы и выкат](#-релизы-и-выкат). Базовые образы обновляются вместе с релизом (`$DC build`).
 
+```bash
 # Обновление системных пакетов
 sudo apt update && sudo apt upgrade -y
 ```

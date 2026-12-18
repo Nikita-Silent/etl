@@ -475,7 +475,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 		statuses []string
 	)
 	reportServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var report WebhookReport
 		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 			t.Fatalf("decode report: %v", err)
