@@ -183,6 +183,28 @@ func (s *Store) RecoverStale(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// HasCompletedLoad сообщает, есть ли успешно завершенная загрузка за дату.
+func (s *Store) HasCompletedLoad(ctx context.Context, date string) (bool, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return false, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT 1 FROM etl_operation_runs
+		WHERE operation_type = 'load' AND date = $1 AND status = $2
+		LIMIT 1
+	`, date, StatusCompleted)
+	if err != nil {
+		return false, fmt.Errorf("query completed load: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if rows.Err() != nil {
+		return false, fmt.Errorf("iterate completed load: %w", rows.Err())
+	}
+	return found, nil
+}
+
 func (s *Store) poolOrErr() (executor, error) {
 	s.once.Do(func() {
 		s.pool, s.poolErr = s.openFn(s.cfg)

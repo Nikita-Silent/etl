@@ -162,6 +162,8 @@ LOG_LEVEL=info
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
+| `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`). Пусто = встроенный планировщик выключен |
+| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса (например `Europe/Moscow`): в нем считаются `SCHEDULE_TIME` и «вчера» |
 
 **Пример:**
 
@@ -171,13 +173,18 @@ WEBHOOK_REPORT_URL=https://monitoring.example.com/api/reports
 WEBHOOK_TIMEOUT_MINUTES=1
 WEBHOOK_BEARER_TOKEN=your_secret_token_here
 SHUTDOWN_TIMEOUT_SECONDS=30
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
 ```
+
+**Встроенный планировщик:** при заданном `SCHEDULE_TIME` webhook-server раз в сутки сам ставит в очередь загрузку за вчерашнюю дату, внешний cron не нужен. Запуск идет через ту же очередь `load`, что и `POST /api/load`. Если сервер стартовал позже `SCHEDULE_TIME`, а в `etl_operation_runs` нет загрузки за вчера со статусом `completed`, загрузка запускается сразу (догоняющий запуск). Пропущенные более ранние дни не догоняются. Отчет на `WEBHOOK_REPORT_URL` содержит поле `trigger`: `api` или `schedule`.
 
 ## Поведение валидации
 
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
 - Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
 - Для Loki/Grafana используйте `LOG_FORMAT=json` и `LOG_BACKEND=zerolog`.
 

@@ -135,6 +135,10 @@ services:
       WEBHOOK_BEARER_TOKEN: ${WEBHOOK_BEARER_TOKEN:-}
       # Пустой токен допустим только при явном WEBHOOK_AUTH_DISABLED=true
       WEBHOOK_AUTH_DISABLED: ${WEBHOOK_AUTH_DISABLED:-false}
+
+      # Ежедневная загрузка за вчера (HH:MM по TZ, пусто = выключено)
+      SCHEDULE_TIME: ${SCHEDULE_TIME:-}
+      TZ: ${TZ:-UTC}
     ports:
       - "${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
     networks:

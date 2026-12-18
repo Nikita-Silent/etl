@@ -472,6 +472,21 @@ func TestValidateConfig(t *testing.T) {
 			wantErr:   true,
 			errSubstr: "KASSA_STRUCTURE is required",
 		},
+		{
+			name: "valid SCHEDULE_TIME",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{"SCHEDULE_TIME": "06:30"}
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid SCHEDULE_TIME",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{"SCHEDULE_TIME": "25:00"}
+			},
+			wantErr:   true,
+			errSubstr: "SCHEDULE_TIME must be in HH:MM format",
+		},
 	}
 
 	for _, tt := range tests {
@@ -483,7 +498,7 @@ func TestValidateConfig(t *testing.T) {
 				"LOG_FORMAT", "KASSA_STRUCTURE", "DB_CONNECT_TIMEOUT_SECONDS", "FTP_CONNECT_TIMEOUT_SECONDS",
 				"PIPELINE_LOAD_TIMEOUT_MINUTES", "CLI_RUN_TIMEOUT_MINUTES", "OPERATION_STALE_TIMEOUT_MINUTES", "WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS",
 				"WEBHOOK_REPORT_RESULT_WAIT_SECONDS", "HTTP_READ_HEADER_TIMEOUT_SECONDS", "HTTP_READ_TIMEOUT_SECONDS",
-				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS",
+				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS", "SCHEDULE_TIME",
 			}
 			for _, key := range envKeys {
 				envBackup[key] = os.Getenv(key)

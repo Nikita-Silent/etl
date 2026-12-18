@@ -444,7 +444,7 @@ func TestRunETLPipelineTimeoutDoesNotReleaseQueueEarly(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 
@@ -512,7 +512,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 

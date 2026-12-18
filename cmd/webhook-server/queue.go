@@ -24,12 +24,21 @@ const (
 	OperationTypeDownload OperationType = "download"
 )
 
+// Trigger описывает источник запуска операции.
+type Trigger string
+
+const (
+	TriggerAPI      Trigger = "api"
+	TriggerSchedule Trigger = "schedule"
+)
+
 // QueueItem представляет элемент очереди запросов.
 type QueueItem struct {
 	RequestID     string
 	OperationID   string
 	Date          string
 	OperationType OperationType
+	Trigger       Trigger
 	SourceFolder  string
 	Logger        *logger.Logger
 	CreatedAt     time.Time
@@ -98,6 +107,9 @@ type Server struct {
 	httpServer   *http.Server
 	stopping     atomic.Bool
 	opStore      *operations.Store
+
+	stopScheduler context.CancelFunc
+	schedulerWg   sync.WaitGroup
 }
 
 func NewRequestQueueManager(queueSize int) *RequestQueueManager {
@@ -213,6 +225,41 @@ func (s *Server) enqueue(item *QueueItem) error {
 	return nil
 }
 
+// enqueueLoad ставит загрузку в очередь и фиксирует ее в реестре операций.
+func (s *Server) enqueueLoad(ctx context.Context, item *QueueItem) error {
+	// Статус queued сохраняем до постановки в очередь: иначе воркер может успеть
+	// записать processing/completed раньше, и queued перезапишет более поздний статус.
+	s.trackOperation(ctx, operations.Record{
+		OperationID:   item.OperationID,
+		RequestID:     item.RequestID,
+		OperationType: string(OperationTypeLoad),
+		Status:        operations.StatusQueued,
+		Date:          item.Date,
+		Component:     "webhook-server",
+		StartedAt:     item.CreatedAt,
+		UpdatedAt:     time.Now(),
+	})
+
+	if err := s.enqueue(item); err != nil {
+		now := time.Now()
+		s.trackOperation(ctx, operations.Record{
+			OperationID:   item.OperationID,
+			RequestID:     item.RequestID,
+			OperationType: string(OperationTypeLoad),
+			Status:        operations.StatusFailed,
+			Date:          item.Date,
+			Component:     "webhook-server",
+			StartedAt:     item.CreatedAt,
+			UpdatedAt:     now,
+			FinishedAt:    &now,
+			ErrorMessage:  err.Error(),
+			FailedStage:   "enqueue",
+		})
+		return err
+	}
+	return nil
+}
+
 func NewServer(cfg *models.Config) *Server {
 	loggerInstance := logger.New(logger.Config{
 		Level:   cfg.LogLevel,
@@ -258,7 +305,7 @@ func (s *Server) processQueueItem(item *QueueItem) {
 
 	switch item.OperationType {
 	case OperationTypeLoad:
-		s.runETLPipeline(item.OperationID, item.RequestID, item.Date, log)
+		s.runETLPipeline(item.OperationID, item.RequestID, item.Date, item.Trigger, log)
 	default:
 		now := time.Now()
 		s.trackOperation(ctx, operations.Record{
@@ -328,6 +375,12 @@ func (s *Server) Stop() {
 		"shutdown_timeout", shutdownTimeout.String(),
 		"event", "server_stopping",
 	)
+
+	// Планировщик останавливаем до закрытия очередей, чтобы он не ставил новые задания.
+	if s.stopScheduler != nil {
+		s.stopScheduler()
+	}
+	s.schedulerWg.Wait()
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

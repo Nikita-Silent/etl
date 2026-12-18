@@ -144,3 +144,34 @@ func TestStoreUpsertGuardsTransitions(t *testing.T) {
 		t.Fatalf("upsert SQL is missing transition guard:\n%s", exec.lastSQL)
 	}
 }
+
+func TestStoreHasCompletedLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows int
+		want bool
+	}{
+		{name: "found", rows: 1, want: true},
+		{name: "not found", rows: 0, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &stubExecutor{rows: &stubRows{remaining: tc.rows}}
+			store := newTestStore(t, exec)
+			got, err := store.HasCompletedLoad(context.Background(), "2026-10-06")
+			if err != nil {
+				t.Fatalf("HasCompletedLoad() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("HasCompletedLoad() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStoreHasCompletedLoadQueryError(t *testing.T) {
+	exec := &stubExecutor{queryErr: errors.New("boom")}
+	store := newTestStore(t, exec)
+	if _, err := store.HasCompletedLoad(context.Background(), "2026-10-06"); err == nil {
+		t.Fatal("HasCompletedLoad() error = nil, want error")
+	}
+}

@@ -167,6 +167,7 @@ func LoadConfig() (*models.Config, error) {
 		HTTPWriteTimeout:               time.Duration(httpWriteTimeoutSeconds) * time.Second,
 		HTTPIdleTimeout:                time.Duration(httpIdleTimeoutSeconds) * time.Second,
 		ShutdownTimeout:                time.Duration(shutdownTimeoutSeconds) * time.Second,
+		ScheduleTime:                   loader.getEnv("SCHEDULE_TIME", ""),
 	}
 
 	// Validate configuration
@@ -266,6 +267,11 @@ func ValidateConfig(cfg *models.Config) error {
 	}
 	if cfg.WebhookReportResultWaitTimeout <= 0 {
 		return fmt.Errorf("WEBHOOK_REPORT_RESULT_WAIT_SECONDS must be greater than 0, got %v", cfg.WebhookReportResultWaitTimeout)
+	}
+	if cfg.ScheduleTime != "" {
+		if _, err := time.Parse("15:04", cfg.ScheduleTime); err != nil {
+			return fmt.Errorf("SCHEDULE_TIME must be in HH:MM format, got %q", cfg.ScheduleTime)
+		}
 	}
 	if cfg.HTTPReadHeaderTimeout <= 0 {
 		return fmt.Errorf("HTTP_READ_HEADER_TIMEOUT_SECONDS must be greater than 0, got %v", cfg.HTTPReadHeaderTimeout)

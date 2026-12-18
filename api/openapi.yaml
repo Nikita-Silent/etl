@@ -571,6 +571,11 @@ components:
           type: string
           description: Уникальный идентификатор запроса, полученный при вызове /api/load
           example: "req_1703123456789"
+        trigger:
+          type: string
+          enum: [api, schedule]
+          description: Источник запуска — `POST /api/load` или встроенный ежедневный планировщик (`SCHEDULE_TIME`). Для запусков по расписанию `request_id` имеет вид `sched_<n>`.
+          example: "schedule"
         date:
           type: string
           format: date

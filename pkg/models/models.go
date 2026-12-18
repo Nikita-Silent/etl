@@ -54,6 +54,7 @@ type Config struct {
 	HTTPWriteTimeout               time.Duration
 	HTTPIdleTimeout                time.Duration
 	ShutdownTimeout                time.Duration // Graceful shutdown timeout (default: 30 seconds)
+	ScheduleTime                   string        // HH:MM local time for the daily load of yesterday (empty = disabled)
 }
 
 // KassaFolder represents a kassa folder structure

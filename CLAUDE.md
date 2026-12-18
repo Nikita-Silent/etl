@@ -245,6 +245,7 @@ Important:
 - `WEBHOOK_BEARER_TOKEN` - Optional API authentication (empty = disabled)
 - `WEBHOOK_REPORT_URL` - Optional webhook for ETL completion reports
 - `WEBHOOK_TIMEOUT_MINUTES` - Report timeout (0 = wait forever)
+- `SCHEDULE_TIME` - `HH:MM` (in `TZ`) for the built-in daily load of yesterday (`cmd/webhook-server/scheduler.go`); empty = disabled
 
 ### File Processing Details
 

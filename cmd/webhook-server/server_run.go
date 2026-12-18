@@ -89,6 +89,9 @@ func (s *Server) Run() error {
 			)
 		}
 	}
+	if err := s.startScheduler(); err != nil {
+		return err
+	}
 	s.logger.Info("Available endpoints",
 		"endpoints", []string{
 			"POST /api/load - загрузка данных из FTP в БД",

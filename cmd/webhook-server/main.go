@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"time"
+	_ "time/tzdata" // TZ работает и в образе без системной базы часовых поясов
 
 	"github.com/user/go-frontol-loader/pkg/config"
 	"github.com/user/go-frontol-loader/pkg/logger"
@@ -126,38 +127,12 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		OperationID:   operationID,
 		Date:          date,
 		OperationType: OperationTypeLoad,
+		Trigger:       TriggerAPI,
 		Logger:        log,
 		CreatedAt:     time.Now(),
 	}
 
-	// Статус queued сохраняем до постановки в очередь: иначе воркер может успеть
-	// записать processing/completed раньше, и queued перезапишет более поздний статус.
-	s.trackOperation(ctx, operations.Record{
-		OperationID:   operationID,
-		RequestID:     requestID,
-		OperationType: string(OperationTypeLoad),
-		Status:        operations.StatusQueued,
-		Date:          date,
-		Component:     "webhook-server",
-		StartedAt:     queueItem.CreatedAt,
-		UpdatedAt:     time.Now(),
-	})
-
-	if err := s.enqueue(queueItem); err != nil {
-		now := time.Now()
-		s.trackOperation(ctx, operations.Record{
-			OperationID:   operationID,
-			RequestID:     requestID,
-			OperationType: string(OperationTypeLoad),
-			Status:        operations.StatusFailed,
-			Date:          date,
-			Component:     "webhook-server",
-			StartedAt:     queueItem.CreatedAt,
-			UpdatedAt:     now,
-			FinishedAt:    &now,
-			ErrorMessage:  err.Error(),
-			FailedStage:   "enqueue",
-		})
+	if err := s.enqueueLoad(ctx, queueItem); err != nil {
 		log.ErrorContext(ctx, "Failed to enqueue request",
 			"error", err.Error(),
 			"operation_type", OperationTypeLoad,
