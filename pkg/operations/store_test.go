@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/user/go-frontol-loader/pkg/logger"
 	"github.com/user/go-frontol-loader/pkg/models"
 )
@@ -19,14 +21,16 @@ type stubExecutor struct {
 	execErr    error
 	queryErr   error
 	rows       pgx.Rows
+	lastSQL    string
 }
 
 func (s *stubExecutor) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	s.execCalls++
+	s.lastSQL = sql
 	return pgconn.CommandTag{}, s.execErr
 }
 
-func (s *stubExecutor) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+func (s *stubExecutor) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	s.queryCalls++
 	return s.rows, s.queryErr
 }
@@ -52,6 +56,7 @@ func (s *stubRows) Scan(dest ...any) error { return nil }
 func (s *stubRows) Values() ([]any, error) { return nil, nil }
 func (s *stubRows) RawValues() [][]byte    { return nil }
 func (s *stubRows) Conn() *pgx.Conn        { return nil }
+func (s *stubRows) TypeMap() *pgtype.Map   { return nil }
 
 func newTestStore(t *testing.T, exec executor) *Store {
 	t.Helper()
@@ -97,5 +102,76 @@ func TestStoreUpdateReturnsOpenError(t *testing.T) {
 	}
 	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusFailed}); err == nil {
 		t.Fatal("Update() expected error, got nil")
+	}
+}
+
+func TestCanTransition(t *testing.T) {
+	cases := []struct {
+		from, to Status
+		want     bool
+	}{
+		{StatusStarted, StatusQueued, true},
+		{StatusQueued, StatusProcessing, true},
+		{StatusProcessing, StatusCompleted, true},
+		{StatusProcessing, StatusTimeoutReported, true},
+		{StatusTimeoutReported, StatusCompleted, true},
+		{StatusQueued, StatusFailed, true},
+		{StatusProcessing, StatusProcessing, true},
+		// Гонка из etl-bhv: queued пришел после processing/completed.
+		{StatusProcessing, StatusQueued, false},
+		{StatusCompleted, StatusQueued, false},
+		{StatusCompleted, StatusProcessing, false},
+		{StatusCompleted, StatusTimeoutReported, false},
+		{StatusCompleted, StatusFailed, false},
+		{StatusFailed, StatusCompleted, false},
+		{StatusAbandoned, StatusCompleted, false},
+		{StatusCompleted, StatusCompleted, false},
+	}
+	for _, tc := range cases {
+		if got := CanTransition(tc.from, tc.to); got != tc.want {
+			t.Errorf("CanTransition(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.want)
+		}
+	}
+}
+
+func TestStoreUpsertGuardsTransitions(t *testing.T) {
+	exec := &stubExecutor{}
+	store := newTestStore(t, exec)
+	if err := store.Update(context.Background(), Record{OperationID: "op_1", Status: StatusQueued}); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	if !strings.Contains(exec.lastSQL, "DO UPDATE SET") || !strings.Contains(exec.lastSQL, upsertTransitionGuard) {
+		t.Fatalf("upsert SQL is missing transition guard:\n%s", exec.lastSQL)
+	}
+}
+
+func TestStoreHasCompletedLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows int
+		want bool
+	}{
+		{name: "found", rows: 1, want: true},
+		{name: "not found", rows: 0, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &stubExecutor{rows: &stubRows{remaining: tc.rows}}
+			store := newTestStore(t, exec)
+			got, err := store.HasCompletedLoad(context.Background(), "2026-10-06")
+			if err != nil {
+				t.Fatalf("HasCompletedLoad() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("HasCompletedLoad() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStoreHasCompletedLoadQueryError(t *testing.T) {
+	exec := &stubExecutor{queryErr: errors.New("boom")}
+	store := newTestStore(t, exec)
+	if _, err := store.HasCompletedLoad(context.Background(), "2026-10-06"); err == nil {
+		t.Fatal("HasCompletedLoad() error = nil, want error")
 	}
 }

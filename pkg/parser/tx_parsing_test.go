@@ -12,6 +12,7 @@ type sampleTx struct {
 	Name         string
 	Count        int64
 	Amount       float64
+	Reserved1    float64
 	Date         time.Time
 	Time         time.Time
 	SourceFolder string
@@ -66,7 +67,7 @@ func TestFillTxStructSuccess(t *testing.T) {
 func TestFillTxStructInvalidData(t *testing.T) {
 	schema := []models.TxColumnSpec{
 		{Name: "count", Kind: models.TxColumnInt64},
-		{Name: "amount", Kind: models.TxColumnFloat64},
+		{Name: "reserved_1", Kind: models.TxColumnFloat64},
 		{Name: "date", Kind: models.TxColumnDate},
 		{Name: "time", Kind: models.TxColumnTime},
 	}
@@ -80,14 +81,32 @@ func TestFillTxStructInvalidData(t *testing.T) {
 	if dest.Count != 0 {
 		t.Fatalf("Count = %d, want 0 on overflow", dest.Count)
 	}
-	if dest.Amount != 0 {
-		t.Fatalf("Amount = %v, want 0 on invalid float", dest.Amount)
+	if dest.Reserved1 != 0 {
+		t.Fatalf("Reserved1 = %v, want 0 on invalid float in reserved column", dest.Reserved1)
 	}
 	if !dest.Date.IsZero() {
 		t.Fatalf("Date = %v, want zero time", dest.Date)
 	}
 	if !dest.Time.IsZero() {
 		t.Fatalf("Time = %v, want zero time", dest.Time)
+	}
+}
+
+func TestFillTxStructRejectsInvalidDocumentedFloat(t *testing.T) {
+	schema := []models.TxColumnSpec{
+		{Name: "amount", Kind: models.TxColumnFloat64},
+	}
+	for _, raw := range []string{"bad", "1,234.56", "NaN", "1e5"} {
+		var dest sampleTx
+		err := fillTxStruct(&dest, []string{raw}, "", schema)
+		if err == nil {
+			t.Fatalf("fillTxStruct(%q) expected error, got Amount = %v", raw, dest.Amount)
+		}
+	}
+
+	var dest sampleTx
+	if err := fillTxStruct(&dest, []string{""}, "", schema); err != nil {
+		t.Fatalf("empty documented float must stay allowed: %v", err)
 	}
 }
 
@@ -132,7 +151,7 @@ func TestFillTxStructNilSchema(t *testing.T) {
 func TestFillTxStructErrors(t *testing.T) {
 	tests := []struct {
 		name    string
-		dst     interface{}
+		dst     any
 		schema  []models.TxColumnSpec
 		fields  []string
 		wantSub string
@@ -272,21 +291,5 @@ func TestWrapParsed(t *testing.T) {
 	}
 	if _, ok := result.Value.(models.TxItemRegistration1_11); !ok {
 		t.Fatalf("Value type = %T, want TxItemRegistration1_11", result.Value)
-	}
-}
-
-func TestAppendTx(t *testing.T) {
-	var dst []models.TxItemRegistration1_11
-	value := models.TxItemRegistration1_11{TransactionIDUnique: 1}
-	if err := appendTx("tx_item_registration_1_11", value, &dst); err != nil {
-		t.Fatalf("appendTx() unexpected error: %v", err)
-	}
-	if len(dst) != 1 || dst[0].TransactionIDUnique != 1 {
-		t.Fatalf("appendTx() appended value mismatch: %#v", dst)
-	}
-
-	err := appendTx("tx_item_registration_1_11", models.TxItemTax4_14{}, &dst)
-	if err == nil || !strings.Contains(err.Error(), "invalid value") {
-		t.Fatalf("appendTx() expected type error, got %v", err)
 	}
 }

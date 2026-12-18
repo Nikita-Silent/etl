@@ -27,10 +27,11 @@
 - Неописанные в документации поля именуются `reserved_<N>`.
 
 ## Служебные таблицы ETL
-- Помимо `tx_*` таблиц, БД содержит служебные таблицы `etl_file_load_state` и `etl_operation_runs`.
+- Помимо `tx_*` таблиц, БД содержит служебные таблицы `etl_file_load_state`, `etl_file_parse_failures` и `etl_operation_runs`.
+- Все состояние жизненного цикла файлов хранится в БД; локальный `LOCAL_DIR/.etl-state` больше не используется (старые каталоги можно удалить).
 - Назначение `etl_file_load_state`:
   - хранить durable-состояние успешно зафиксированной загрузки логического файла;
-  - предотвращать повторную загрузку одного и того же `response.txt`, если локальный lifecycle-state не сохранился после DB commit;
+  - предотвращать повторную загрузку одного и того же `response.txt`: если commit прошел, а пометка файла на FTP не удалась, следующий запуск по совпавшему `content_hash` только финализирует FTP;
   - хранить последний `content_hash` и `transaction_manifest` для корректного reconcile исправленных переотгрузок одной и той же даты.
 - Ключ записи в `etl_file_load_state` - `logical_key`:
   - формат: `<remote_path>|<requested_date>`
@@ -43,6 +44,12 @@
   - `content_hash` TEXT
   - `transaction_manifest` JSONB
   - `updated_at` TIMESTAMPTZ
+- Назначение `etl_file_parse_failures` (карантин):
+  - файл, который не удалось распарсить, попадает сюда по ключу `(logical_key, content_hash)` и при следующих запусках не разбирается повторно (`file_quarantined` в отчете);
+  - исправленная переотгрузка с другим содержимым обрабатывается как обычно;
+  - чтобы повторить то же содержимое (например, после исправления парсера), удалите строку:
+    `DELETE FROM etl_file_parse_failures WHERE logical_key = '<remote_path>|<date>';`
+- Основные поля: `logical_key`, `content_hash` (PK), `remote_path`, `requested_date`, `source_folder`, `last_error`, `attempts`, `first_failed_at`, `last_failed_at`.
 - Назначение `etl_operation_runs`:
   - хранить operation-level lifecycle для `load`, `download` и CLI запусков;
   - связывать все operational logs по `operation_id`;

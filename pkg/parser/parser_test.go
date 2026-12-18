@@ -73,7 +73,7 @@ func TestParseFileHeader(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to open temp file: %v", err)
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 
 			// Test
 			header, err := parseFileHeader(file)

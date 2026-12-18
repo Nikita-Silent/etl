@@ -493,6 +493,8 @@ WAIT_DELAY_MINUTES=1
 
 ### Сценарий 1: Автоматизированный ETL через cron
 
+> Для ежедневной загрузки за вчера проще включить встроенный планировщик (`SCHEDULE_TIME`, см. [CONFIGURATION.md](../CONFIGURATION.md)). Внешний cron нужен, только если он выключен.
+
 ```bash
 #!/bin/bash
 # etl-daily.sh

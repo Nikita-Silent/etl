@@ -44,11 +44,11 @@ func TestGetEnv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Clean up
-			os.Unsetenv(tt.key)
+			_ = os.Unsetenv(tt.key)
 
 			if tt.setEnv {
-				os.Setenv(tt.key, tt.envValue)
-				defer os.Unsetenv(tt.key)
+				_ = os.Setenv(tt.key, tt.envValue)
+				defer func() { _ = os.Unsetenv(tt.key) }()
 			}
 
 			got := getEnv(tt.key, tt.defaultValue)
@@ -113,11 +113,11 @@ func TestGetEnvAsInt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Clean up
-			os.Unsetenv(tt.key)
+			_ = os.Unsetenv(tt.key)
 
 			if tt.setEnv {
-				os.Setenv(tt.key, tt.envValue)
-				defer os.Unsetenv(tt.key)
+				_ = os.Setenv(tt.key, tt.envValue)
+				defer func() { _ = os.Unsetenv(tt.key) }()
 			}
 
 			got := getEnvAsInt(tt.key, tt.defaultValue)
@@ -217,13 +217,13 @@ func TestLoadConfig_Validation(t *testing.T) {
 	origFTPPass := os.Getenv("FTP_PASSWORD")
 	origKassaStructure := os.Getenv("KASSA_STRUCTURE")
 	defer func() {
-		os.Setenv("DB_PASSWORD", origDBPass)
-		os.Setenv("FTP_USER", origFTPUser)
-		os.Setenv("FTP_PASSWORD", origFTPPass)
+		_ = os.Setenv("DB_PASSWORD", origDBPass)
+		_ = os.Setenv("FTP_USER", origFTPUser)
+		_ = os.Setenv("FTP_PASSWORD", origFTPPass)
 		if origKassaStructure == "" {
-			os.Unsetenv("KASSA_STRUCTURE")
+			_ = os.Unsetenv("KASSA_STRUCTURE")
 		} else {
-			os.Setenv("KASSA_STRUCTURE", origKassaStructure)
+			_ = os.Setenv("KASSA_STRUCTURE", origKassaStructure)
 		}
 	}()
 
@@ -270,10 +270,10 @@ func TestLoadConfig_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			os.Setenv("DB_PASSWORD", tt.dbPass)
-			os.Setenv("FTP_USER", tt.ftpUser)
-			os.Setenv("FTP_PASSWORD", tt.ftpPass)
-			os.Setenv("KASSA_STRUCTURE", "P13:P13")
+			_ = os.Setenv("DB_PASSWORD", tt.dbPass)
+			_ = os.Setenv("FTP_USER", tt.ftpUser)
+			_ = os.Setenv("FTP_PASSWORD", tt.ftpPass)
+			_ = os.Setenv("KASSA_STRUCTURE", "P13:P13")
 
 			_, err := LoadConfig()
 
@@ -472,6 +472,21 @@ func TestValidateConfig(t *testing.T) {
 			wantErr:   true,
 			errSubstr: "KASSA_STRUCTURE is required",
 		},
+		{
+			name: "valid SCHEDULE_TIME",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{"SCHEDULE_TIME": "06:30"}
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid SCHEDULE_TIME",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{"SCHEDULE_TIME": "25:00"}
+			},
+			wantErr:   true,
+			errSubstr: "SCHEDULE_TIME must be in HH:MM format",
+		},
 	}
 
 	for _, tt := range tests {
@@ -483,18 +498,18 @@ func TestValidateConfig(t *testing.T) {
 				"LOG_FORMAT", "KASSA_STRUCTURE", "DB_CONNECT_TIMEOUT_SECONDS", "FTP_CONNECT_TIMEOUT_SECONDS",
 				"PIPELINE_LOAD_TIMEOUT_MINUTES", "CLI_RUN_TIMEOUT_MINUTES", "OPERATION_STALE_TIMEOUT_MINUTES", "WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS",
 				"WEBHOOK_REPORT_RESULT_WAIT_SECONDS", "HTTP_READ_HEADER_TIMEOUT_SECONDS", "HTTP_READ_TIMEOUT_SECONDS",
-				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS",
+				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS", "SCHEDULE_TIME",
 			}
 			for _, key := range envKeys {
 				envBackup[key] = os.Getenv(key)
-				os.Unsetenv(key)
+				_ = os.Unsetenv(key)
 			}
 			defer func() {
 				for _, key := range envKeys {
 					if val, ok := envBackup[key]; ok && val != "" {
-						os.Setenv(key, val)
+						_ = os.Setenv(key, val)
 					} else {
-						os.Unsetenv(key)
+						_ = os.Unsetenv(key)
 					}
 				}
 			}()
@@ -507,13 +522,13 @@ func TestValidateConfig(t *testing.T) {
 				"KASSA_STRUCTURE": "P13:P13",
 			}
 			for k, v := range baseEnv {
-				os.Setenv(k, v)
+				_ = os.Setenv(k, v)
 			}
 
 			// Set test env vars
 			envVars := tt.modifyFn(t)
 			for key, val := range envVars {
-				os.Setenv(key, val)
+				_ = os.Setenv(key, val)
 			}
 
 			// Load and validate config
@@ -543,15 +558,50 @@ func TestLoadFTPConfig_InvalidPorts(t *testing.T) {
 		backup[key] = os.Getenv(key)
 		defer func(k string) {
 			if backup[k] == "" {
-				os.Unsetenv(k)
+				_ = os.Unsetenv(k)
 				return
 			}
-			os.Setenv(k, backup[k])
+			_ = os.Setenv(k, backup[k])
 		}(key)
 	}
 
-	os.Setenv("FTP_PORT", "nope")
+	_ = os.Setenv("FTP_PORT", "nope")
 	if _, err := LoadFTPConfig(); err == nil || !strings.Contains(err.Error(), "FTP_PORT must be a valid integer") {
 		t.Fatalf("LoadFTPConfig() error = %v, want FTP_PORT validation error", err)
+	}
+}
+
+func TestLoadConfig_WebhookAuthDisabled(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "pass")
+	t.Setenv("FTP_USER", "user")
+	t.Setenv("FTP_PASSWORD", "pass")
+	t.Setenv("KASSA_STRUCTURE", "P13:P13")
+
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{value: "", want: false},
+		{value: "true", want: true},
+		{value: "false", want: false},
+		{value: "yes", wantErr: true},
+	} {
+		t.Run("value="+tc.value, func(t *testing.T) {
+			t.Setenv("WEBHOOK_AUTH_DISABLED", tc.value)
+			cfg, err := LoadConfig()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "WEBHOOK_AUTH_DISABLED") {
+					t.Fatalf("LoadConfig() err = %v, want WEBHOOK_AUTH_DISABLED error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadConfig() unexpected error: %v", err)
+			}
+			if cfg.WebhookAuthDisabled != tc.want {
+				t.Fatalf("WebhookAuthDisabled = %v, want %v", cfg.WebhookAuthDisabled, tc.want)
+			}
+		})
 	}
 }

@@ -56,7 +56,7 @@ func TestProcessFolderLoadFailsIfResponseFolderStaysNonEmpty(t *testing.T) {
 		},
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if requestSent {
 		t.Fatal("request should not be sent when response folder stays non-empty")
 	}
@@ -104,7 +104,7 @@ func TestProcessFolderLoadClassifiesEmptyResponse(t *testing.T) {
 		},
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{LocalDir: t.TempDir(), RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{LocalDir: t.TempDir(), RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if result.Detail.LastIssueStage != "empty_response" {
 		t.Fatalf("last issue stage = %q, want empty_response", result.Detail.LastIssueStage)
 	}
@@ -141,7 +141,7 @@ func TestProcessFolderLoadMarksNoResponse(t *testing.T) {
 		SendRequestToKassaFunc: func(models.KassaFolder, string) error { return nil },
 	}
 
-	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
+	result := processFolderLoad(context.Background(), mock, &mockFileLoader{}, newFolderLockManager(), &models.Config{RetryDelay: time.Millisecond}, "2026-03-23", folder, logger)
 	if result.Detail.Status != "no_response" {
 		t.Fatalf("status = %q, want no_response", result.Detail.Status)
 	}

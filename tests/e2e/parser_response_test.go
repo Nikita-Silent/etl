@@ -3,7 +3,6 @@ package e2e
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/user/go-frontol-loader/pkg/parser"
@@ -33,7 +32,7 @@ func TestE2E_ParseResponseFile(t *testing.T) {
 		t.Fatalf("ParseFile() returned no transactions")
 	}
 
-	if total := transactionCount(transactions); total != 1346 {
+	if total := transactions.Count(); total != 1346 {
 		t.Fatalf("ParseFile() total transactions = %d, want %d", total, 1346)
 	}
 
@@ -47,30 +46,11 @@ func TestE2E_ParseResponseFile(t *testing.T) {
 	}
 
 	for table, want := range expectedCounts {
-		got := sliceCount(transactions[table])
+		got := len(transactions[table])
 		if got != want {
 			t.Fatalf("ParseFile() table %s count = %d, want %d", table, got, want)
 		}
 	}
-}
-
-func transactionCount(transactions map[string]interface{}) int {
-	total := 0
-	for _, items := range transactions {
-		total += sliceCount(items)
-	}
-	return total
-}
-
-func sliceCount(items interface{}) int {
-	if items == nil {
-		return 0
-	}
-	value := reflect.ValueOf(items)
-	if value.Kind() != reflect.Slice {
-		return 0
-	}
-	return value.Len()
 }
 
 func findRepoRoot(t *testing.T) string {
@@ -82,7 +62,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "data", "response.txt")); err == nil {
 			return dir
 		}

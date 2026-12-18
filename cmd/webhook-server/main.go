@@ -2,18 +2,24 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
+	_ "time/tzdata" // TZ работает и в образе без системной базы часовых поясов
 
 	"github.com/user/go-frontol-loader/pkg/config"
 	"github.com/user/go-frontol-loader/pkg/logger"
 	"github.com/user/go-frontol-loader/pkg/operations"
 	"github.com/user/go-frontol-loader/pkg/validation"
 )
+
+// maxLoadRequestBodyBytes ограничивает размер тела POST /api/load.
+// Тело содержит только {"date": "YYYY-MM-DD"}, поэтому 64 КБ с большим запасом.
+const maxLoadRequestBodyBytes = 64 << 10
 
 // WebhookRequest представляет запрос к webhook
 type WebhookRequest struct {
@@ -50,8 +56,18 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 
 	logAPIRequestReceived(ctx, log, audit)
 
-	// Читаем тело запроса
+	// Читаем тело запроса с ограничением размера, чтобы большой запрос не исчерпал память
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoadRequestBodyBytes)
 	body, err := io.ReadAll(r.Body)
+	if maxErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		log.WarnContext(ctx, "Request body too large",
+			"limit_bytes", maxErr.Limit,
+			"event", "request_body_too_large",
+		)
+		logAPIRequestRejected(ctx, log, audit, http.StatusRequestEntityTooLarge, "request_body_too_large")
+		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "Error reading request body",
 			"error", err.Error(),
@@ -111,25 +127,12 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		OperationID:   operationID,
 		Date:          date,
 		OperationType: OperationTypeLoad,
+		Trigger:       TriggerAPI,
 		Logger:        log,
 		CreatedAt:     time.Now(),
 	}
 
-	if err := s.enqueue(queueItem); err != nil {
-		now := time.Now()
-		s.trackOperation(ctx, operations.Record{
-			OperationID:   operationID,
-			RequestID:     requestID,
-			OperationType: string(OperationTypeLoad),
-			Status:        operations.StatusFailed,
-			Date:          date,
-			Component:     "webhook-server",
-			StartedAt:     queueItem.CreatedAt,
-			UpdatedAt:     now,
-			FinishedAt:    &now,
-			ErrorMessage:  err.Error(),
-			FailedStage:   "enqueue",
-		})
+	if err := s.enqueueLoad(ctx, queueItem); err != nil {
 		log.ErrorContext(ctx, "Failed to enqueue request",
 			"error", err.Error(),
 			"operation_type", OperationTypeLoad,
@@ -145,16 +148,6 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Service unavailable: queue is full", http.StatusServiceUnavailable)
 		return
 	}
-	s.trackOperation(ctx, operations.Record{
-		OperationID:   operationID,
-		RequestID:     requestID,
-		OperationType: string(OperationTypeLoad),
-		Status:        operations.StatusQueued,
-		Date:          date,
-		Component:     "webhook-server",
-		StartedAt:     queueItem.CreatedAt,
-		UpdatedAt:     time.Now(),
-	})
 
 	// Отвечаем клиенту немедленно
 	response := WebhookResponse{

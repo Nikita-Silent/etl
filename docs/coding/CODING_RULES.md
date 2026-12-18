@@ -1,6 +1,6 @@
 # Правила написания кода для проекта Frontol ETL
 
-**Версия Go:** 1.24+
+**Версия Go:** 1.27+
 
 Данный документ описывает стандарты и правила написания кода для обеспечения безопасности, производительности и единого стиля.
 
@@ -419,7 +419,7 @@ make ci
 
 1. **Unit тесты** — в файлах `*_test.go` рядом с тестируемым кодом
 2. **Интеграционные тесты** — в `tests/integration/` с build tag `integration`
-3. **Тестовые данные** — рядом с тестами или в выделенных каталогах вроде `data/` и `tests/integration/framework/fixtures.go`; не привязывайтесь к несуществующему `tests/testdata/`
+3. **Тестовые данные** — рядом с тестами или в выделенных каталогах вроде `data/`; не привязывайтесь к несуществующему `tests/testdata/`
 4. **Table-driven tests** — для множественных случаев
 5. **Бенчмарки** — для критичных по производительности функций
 
@@ -728,7 +728,7 @@ linters-settings:
 
 ```dockerfile
 # ✅ ПРАВИЛЬНО: multi-stage build
-FROM golang:1.21-alpine AS builder
+FROM golang:1.27.1-alpine3.24 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

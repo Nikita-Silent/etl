@@ -108,7 +108,8 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `BATCH_SIZE` | ❌ Нет | `1000` | Размер batch для загрузки в БД |
 | `MAX_RETRIES` | ❌ Нет | `3` | Максимум попыток при ошибках |
 | `RETRY_DELAY_SECONDS` | ❌ Нет | `5` | Задержка между попытками (сек) |
-| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Задержка ожидания Frontol (мин) |
+| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Максимальное ожидание ответа Frontol (мин); обработка начинается раньше, как только файл ответа перестал меняться |
+| `RESPONSE_POLL_INTERVAL_SECONDS` | ❌ Нет | `10` | Интервал опроса папки ответов; файл считается готовым, когда имена и размеры совпали в двух опросах подряд |
 | `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут DB load/reconcile стадии одного файла |
 | `CLI_RUN_TIMEOUT_MINUTES` | ❌ Нет | `30` | Внешний таймаут CLI entrypoints (`cmd/loader`, `cmd/loader-local`) |
 | `OPERATION_STALE_TIMEOUT_MINUTES` | ❌ Нет | `120` | Через сколько незавершенная ETL-операция считается stale и помечается abandoned при следующем запуске |
@@ -154,12 +155,15 @@ LOG_LEVEL=info
 | `WEBHOOK_TIMEOUT_MINUTES` | ❌ Нет | `0` | Таймаут отправки webhook отчета (`0` = только после завершения pipeline) |
 | `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут исходящего HTTP запроса с webhook отчетом |
 | `WEBHOOK_REPORT_RESULT_WAIT_SECONDS` | ❌ Нет | `5` | Сколько ждать готовый отчет после завершения pipeline before warning |
-| `WEBHOOK_BEARER_TOKEN` | ❌ Нет | - | Bearer token для авторизации (опционально) |
+| `WEBHOOK_BEARER_TOKEN` | ⚠️ Да, если не `WEBHOOK_AUTH_DISABLED=true` | - | Bearer token для авторизации API |
+| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. В `docker-compose.override.yml` (dev) по умолчанию `true` |
 | `HTTP_READ_HEADER_TIMEOUT_SECONDS` | ❌ Нет | `5` | `http.Server` read header timeout |
 | `HTTP_READ_TIMEOUT_SECONDS` | ❌ Нет | `15` | `http.Server` read timeout |
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
+| `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`). Пусто = встроенный планировщик выключен |
+| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса (например `Europe/Moscow`): в нем считаются `SCHEDULE_TIME` и «вчера» |
 
 **Пример:**
 
@@ -169,13 +173,18 @@ WEBHOOK_REPORT_URL=https://monitoring.example.com/api/reports
 WEBHOOK_TIMEOUT_MINUTES=1
 WEBHOOK_BEARER_TOKEN=your_secret_token_here
 SHUTDOWN_TIMEOUT_SECONDS=30
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
 ```
+
+**Встроенный планировщик:** при заданном `SCHEDULE_TIME` webhook-server раз в сутки сам ставит в очередь загрузку за вчерашнюю дату, внешний cron не нужен. Запуск идет через ту же очередь `load`, что и `POST /api/load`. Если сервер стартовал позже `SCHEDULE_TIME`, а в `etl_operation_runs` нет загрузки за вчера со статусом `completed`, загрузка запускается сразу (догоняющий запуск). Пропущенные более ранние дни не догоняются. Отчет на `WEBHOOK_REPORT_URL` содержит поле `trigger`: `api` или `schedule`.
 
 ## Поведение валидации
 
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
 - Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
 - Для Loki/Grafana используйте `LOG_FORMAT=json` и `LOG_BACKEND=zerolog`.
 
@@ -183,7 +192,7 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 
 - `DB_CONNECT_TIMEOUT_SECONDS` - timeout на установление и первичный `Ping()` PostgreSQL.
 - `FTP_CONNECT_TIMEOUT_SECONDS` - timeout на `ftp.Dial(...)`.
-- `WAIT_DELAY_MINUTES` - бизнес-ожидание Frontol перед чтением `response` файлов.
+- `WAIT_DELAY_MINUTES` - верхняя граница ожидания ответа Frontol; папка ответов опрашивается каждые `RESPONSE_POLL_INTERVAL_SECONDS`, и обработка начинается, как только ответ стабилизировался.
 - `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на стадию `load/reconcile` одного файла.
 - `CLI_RUN_TIMEOUT_MINUTES` - внешний timeout CLI запусков ETL.
 - `OPERATION_STALE_TIMEOUT_MINUTES` - TTL для operation-level lifecycle registry; после рестарта старые `started/queued/processing/timeout_reported` операции будут помечены как `abandoned`.

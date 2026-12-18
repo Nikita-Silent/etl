@@ -30,6 +30,7 @@ type TransactionTypeStats struct {
 type WebhookReport struct {
 	RequestID          string                          `json:"request_id"`
 	Date               string                          `json:"date"`
+	Trigger            Trigger                         `json:"trigger,omitempty"`
 	Status             string                          `json:"status"`
 	StartTime          time.Time                       `json:"start_time"`
 	EndTime            time.Time                       `json:"end_time"`
@@ -48,12 +49,13 @@ type WebhookReport struct {
 }
 
 // runETLPipeline запускает ETL pipeline и отправляет отчет.
-func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger.Logger) {
+func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Trigger, log *logger.Logger) {
 	ctx := context.Background()
 	startTime := time.Now()
 	report := &WebhookReport{
 		RequestID: requestID,
 		Date:      date,
+		Trigger:   trigger,
 		StartTime: startTime,
 		Status:    "processing",
 	}
@@ -264,6 +266,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			timeoutReport := &WebhookReport{
 				RequestID:          requestID,
 				Date:               date,
+				Trigger:            trigger,
 				StartTime:          startTime,
 				Status:             report.Status,
 				Success:            report.Success,

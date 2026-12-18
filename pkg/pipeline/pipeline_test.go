@@ -110,65 +110,6 @@ func TestPipelineRunWithInvalidConfig(t *testing.T) {
 	}
 }
 
-// TestPipelineRunWithMinimalConfig tests pipeline initialization
-func TestPipelineRunWithMinimalConfig(t *testing.T) {
-	// Skip if no database available
-	if os.Getenv("SKIP_INTEGRATION_TESTS") == "true" {
-		t.Skip("Skipping integration test")
-	}
-
-	cfg := &models.Config{
-		DBHost:         os.Getenv("DB_HOST"),
-		DBPort:         5432,
-		DBUser:         os.Getenv("DB_USER"),
-		DBPassword:     os.Getenv("DB_PASSWORD"),
-		DBName:         os.Getenv("DB_NAME"),
-		DBSSLMode:      "disable",
-		FTPHost:        os.Getenv("FTP_HOST"),
-		FTPPort:        21,
-		FTPUser:        os.Getenv("FTP_USER"),
-		FTPPassword:    os.Getenv("FTP_PASSWORD"),
-		FTPRequestDir:  "/request",
-		FTPResponseDir: "/response",
-		KassaStructure: map[string][]string{
-			"001": {"folder1"},
-		},
-		LocalDir:         "/tmp/test",
-		BatchSize:        1000,
-		MaxRetries:       3,
-		RetryDelay:       1 * time.Second,
-		WaitDelayMinutes: 1 * time.Minute,
-		LogLevel:         "info",
-	}
-
-	// If no config provided, skip test
-	if cfg.DBHost == "" || cfg.FTPHost == "" {
-		t.Skip("Skipping test - no database/FTP configuration provided")
-	}
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// This will likely fail at connection stage, but tests the pipeline structure
-	result, err := Run(ctx, logger, cfg, "2024-12-01")
-
-	// We expect either success or connection error, not a panic
-	if err != nil {
-		// Connection errors are expected in test environment
-		if result != nil && result.ErrorMessage == "" {
-			t.Error("Expected error message in result")
-		}
-	} else {
-		if result == nil {
-			t.Error("Expected result, got nil")
-		}
-		if result != nil && !result.Success {
-			t.Logf("Pipeline failed: %s", result.ErrorMessage)
-		}
-	}
-}
-
 // TestFileTaskStructure tests fileTask structure
 func TestFileTaskStructure(t *testing.T) {
 	// This test verifies that fileTask can be created and used
