@@ -48,7 +48,7 @@ docker compose run --rm migrate ./migrate version   # 6, без "dirty"
 curl http://localhost:8080/api/health               # 200 и "status": "healthy"
 ```
 
-При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Уже `completed` дата повторно не запрашивается. День без продаж (ответ из одной шапки) остаётся `response_no_rows` и повторяется до выхода из окна 7 дней. `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки, и 503 `unknown`, если проверить не удалось: это алерт для Uptime Kuma.
+При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Уже `completed` дата повторно не запрашивается. День без продаж (полный ответ из одной шапки) закрывается как `completed`: в отчёте `files_empty`, статус папки `empty`, в логе `response_empty_day`. Обрезанный или нестабильный ответ — ошибка, дата повторяется. `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки (загрузка пустого дня тоже считается), и 503 `unknown`, если проверить не удалось: это алерт для Uptime Kuma.
 
 ### Необязательно
 
@@ -71,7 +71,7 @@ curl http://localhost:8080/api/health               # 200 и "status": "healthy"
   2. Один раз сбросить состояние файлов за период, иначе быстрый путь по хешу пропустит файл, совпавший со старым: `DELETE FROM etl_file_load_state WHERE requested_date >= '<дата выката PR #19>';`
   3. Реестр `etl_operation_runs` не чистить: ручной `/api/load` запускается всегда, старый `completed` его не блокирует, а история запусков остаётся.
   4. Ставить даты по одной через `/api/load`, от новых к старым, следующую — после завершения предыдущей (`/api/queue/status`).
-  5. Проверить: у каждой даты последняя операция в `etl_operation_runs` — `completed`. `partial`/`failed` разобрать по `error_breakdown` в отчёте (`response_date_mismatch`, `response_no_rows`, `file_quarantined`).
+  5. Проверить: у каждой даты последняя операция в `etl_operation_runs` — `completed`. `partial`/`failed` разобрать по `error_breakdown` в отчёте (`response_date_mismatch`, `response_not_stable`, `file_quarantined`). Дата с `files_empty` — день без продаж, это норма.
 
 ### CI
 
