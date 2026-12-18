@@ -8,19 +8,10 @@ import (
 	"strings"
 )
 
-// getTokenPrefix возвращает префикс токена для безопасного логирования
-func getTokenPrefix(token string, length int) string {
-	if len(token) == 0 {
-		return ""
-	}
-	if len(token) <= length {
-		return token
-	}
-	return token[:length] + "..."
-}
-
 // BearerAuthMiddleware создает middleware для проверки Bearer токена
 // Если token пустой, проверка пропускается (для разработки/тестирования)
+//
+// Ни настроенный, ни присланный токен (включая префиксы и длину) никогда не логируются.
 func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFunc) http.HandlerFunc {
 	// Логируем состояние токена при создании middleware
 	if token == "" {
@@ -30,8 +21,6 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 	} else {
 		logger.Info("BearerAuthMiddleware created with token - authorization ENABLED",
 			"event", "auth_middleware_created_enabled",
-			"token_length", len(token),
-			"token_prefix", getTokenPrefix(token, 20),
 		)
 	}
 
@@ -40,7 +29,7 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 			// Если токен не настроен, пропускаем проверку (для разработки/тестирования)
 			if token == "" {
 				logger.Warn("Bearer token not configured, skipping authorization check",
-					"log_kind", "loki_security_audit",
+					"log_kind", "security_audit",
 					"event", "auth_disabled",
 					"method", r.Method,
 					"path", r.URL.Path,
@@ -54,7 +43,7 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
 				logger.Warn("Missing Authorization header",
-					"log_kind", "loki_security_audit",
+					"log_kind", "security_audit",
 					"event", "auth_missing",
 					"method", r.Method,
 					"path", r.URL.Path,
@@ -68,12 +57,11 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 			const bearerPrefix = "Bearer "
 			if !strings.HasPrefix(authHeader, bearerPrefix) {
 				logger.Warn("Invalid Authorization header format",
-					"log_kind", "loki_security_audit",
+					"log_kind", "security_audit",
 					"event", "auth_invalid_format",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"client_ip", requestClientIP(r),
-					"header_prefix", getTokenPrefix(authHeader, 20),
 				)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
@@ -87,15 +75,11 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 			// subtle.ConstantTimeCompare возвращает 1 если строки равны, 0 если нет
 			if subtle.ConstantTimeCompare([]byte(providedToken), []byte(token)) != 1 {
 				logger.Warn("Invalid Bearer token",
-					"log_kind", "loki_security_audit",
+					"log_kind", "security_audit",
 					"event", "auth_invalid_token",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"client_ip", requestClientIP(r),
-					"token_length", len(providedToken),
-					"expected_length", len(token),
-					"provided_token_prefix", getTokenPrefix(providedToken, 20),
-					"expected_token_prefix", getTokenPrefix(token, 20),
 				)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
@@ -104,7 +88,8 @@ func BearerAuthMiddleware(logger *slog.Logger, token string) func(http.HandlerFu
 			// Логируем успешную авторизацию для отладки
 			logger.Debug("Bearer token validated successfully",
 				"event", "auth_success",
-				"token_length", len(providedToken),
+				"method", r.Method,
+				"path", r.URL.Path,
 			)
 
 			// Токен валиден, продолжаем обработку

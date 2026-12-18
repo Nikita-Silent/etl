@@ -171,7 +171,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir
 		}

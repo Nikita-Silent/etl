@@ -151,97 +151,6 @@ func TestFilterFilesByName(t *testing.T) {
 	}
 }
 
-func TestGetProcessedFileNames(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    []*ftp.Entry
-		expected map[string]bool
-	}{
-		{
-			name: "single processed file",
-			input: []*ftp.Entry{
-				{Name: "file1.txt.processed", Type: ftp.EntryTypeFile},
-			},
-			expected: map[string]bool{"file1.txt": true},
-		},
-		{
-			name: "multiple processed files",
-			input: []*ftp.Entry{
-				{Name: "file1.txt.processed", Type: ftp.EntryTypeFile},
-				{Name: "file2.txt.processed", Type: ftp.EntryTypeFile},
-				{Name: "file3.txt.processed", Type: ftp.EntryTypeFile},
-			},
-			expected: map[string]bool{
-				"file1.txt": true,
-				"file2.txt": true,
-				"file3.txt": true,
-			},
-		},
-		{
-			name: "mixed files and processed",
-			input: []*ftp.Entry{
-				{Name: "file1.txt", Type: ftp.EntryTypeFile},
-				{Name: "file2.txt.processed", Type: ftp.EntryTypeFile},
-				{Name: "file3.txt", Type: ftp.EntryTypeFile},
-			},
-			expected: map[string]bool{"file2.txt": true},
-		},
-		{
-			name:     "no processed files",
-			input:    []*ftp.Entry{{Name: "file1.txt", Type: ftp.EntryTypeFile}},
-			expected: map[string]bool{},
-		},
-		{
-			name:     "empty list",
-			input:    []*ftp.Entry{},
-			expected: map[string]bool{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := GetProcessedFileNames(tt.input)
-
-			if len(result) != len(tt.expected) {
-				t.Errorf("got %d entries, want %d", len(result), len(tt.expected))
-			}
-
-			for name, expected := range tt.expected {
-				if result[name] != expected {
-					t.Errorf("expected %s to be %v, got %v", name, expected, result[name])
-				}
-			}
-		})
-	}
-}
-
-func TestIsFileInProcessedSet(t *testing.T) {
-	processedSet := map[string]bool{
-		"file1.txt": true,
-		"file2.txt": true,
-	}
-
-	tests := []struct {
-		fileName string
-		expected bool
-	}{
-		{"file1.txt", true},
-		{"file2.txt", true},
-		{"file3.txt", false},
-		{"", false},
-		{"nonexistent.txt", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.fileName, func(t *testing.T) {
-			result := IsFileInProcessedSet(tt.fileName, processedSet)
-			if result != tt.expected {
-				t.Errorf("IsFileInProcessedSet(%s) = %v, want %v", tt.fileName, result, tt.expected)
-			}
-		})
-	}
-}
-
 func TestFilterUnprocessedFiles_EdgeCases(t *testing.T) {
 	t.Run("files with similar names", func(t *testing.T) {
 		input := []*ftp.Entry{
@@ -289,7 +198,7 @@ func TestBatchOperationsPerformance(t *testing.T) {
 	const fileCount = 10000
 	files := make([]*ftp.Entry, fileCount*2) // Half regular, half .processed
 
-	for i := 0; i < fileCount; i++ {
+	for i := range fileCount {
 		files[i*2] = &ftp.Entry{
 			Name: "file" + string(rune(i)) + ".txt",
 			Type: ftp.EntryTypeFile,
@@ -331,19 +240,5 @@ func BenchmarkFilterUnprocessedFiles(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = FilterUnprocessedFiles(files)
-	}
-}
-
-func BenchmarkGetProcessedFileNames(b *testing.B) {
-	files := []*ftp.Entry{
-		{Name: "file1.txt.processed", Type: ftp.EntryTypeFile},
-		{Name: "file2.txt.processed", Type: ftp.EntryTypeFile},
-		{Name: "file3.txt", Type: ftp.EntryTypeFile},
-		{Name: "file4.txt.processed", Type: ftp.EntryTypeFile},
-	}
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = GetProcessedFileNames(files)
 	}
 }

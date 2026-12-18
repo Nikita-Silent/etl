@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"sort"
+	"strings"
 	"time"
 
 	"github.com/user/go-frontol-loader/pkg/config"
@@ -38,41 +38,25 @@ func main() {
 	}
 
 	fmt.Println("🗑️  Starting database cleanup...")
-	fmt.Println("   This will delete all data from transaction tables.")
+	fmt.Println("   This will delete all data from transaction tables and ETL file load state,")
+	fmt.Println("   so the next ETL run reloads files from scratch.")
 	fmt.Println("   Reference tables will be preserved.")
 	fmt.Println()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	// Список всех tx_* таблиц транзакций для очистки
-	tables := make([]string, 0, len(models.TxSchemas))
-	for table := range models.TxSchemas {
-		tables = append(tables, table)
+	// tx_* таблицы и служебное состояние загрузки очищаются одной командой:
+	// либо все, либо ничего.
+	tables := models.ClearableTables()
+	query := "TRUNCATE TABLE " + strings.Join(tables, ", ") + " CASCADE"
+	if _, err := database.Exec(ctx, query); err != nil {
+		log.Fatalf("Failed to clear tables: %v", err)
 	}
-	sort.Strings(tables)
-
-	// Отключаем проверку внешних ключей для ускорения
-	if _, err := database.Exec(ctx, "SET session_replication_role = 'replica'"); err != nil {
-		log.Printf("Warning: failed to disable foreign key checks: %v", err)
-	}
-
-	// Очищаем каждую таблицу
-	clearedCount := 0
 	for _, table := range tables {
-		query := fmt.Sprintf("TRUNCATE TABLE %s CASCADE", table)
-		if _, err := database.Exec(ctx, query); err != nil {
-			log.Printf("Error truncating %s: %v", table, err)
-			continue
-		}
-		clearedCount++
 		fmt.Printf("  ✓ Cleared: %s\n", table)
 	}
-
-	// Включаем обратно проверку внешних ключей
-	if _, err := database.Exec(ctx, "SET session_replication_role = 'origin'"); err != nil {
-		log.Printf("Warning: failed to enable foreign key checks: %v", err)
-	}
+	clearedCount := len(tables)
 
 	fmt.Println()
 	fmt.Printf("✅ Successfully cleared %d/%d tables\n", clearedCount, len(tables))

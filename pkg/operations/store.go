@@ -27,9 +27,22 @@ const (
 	StatusAbandoned       Status = "abandoned"
 )
 
+const terminalStatusRank = 4
+
+// statusRankSQL — ранг статуса для выражения column: started < queued < processing < timeout_reported < терминальные. Статус не понижается.
+func statusRankSQL(column string) string {
+	return fmt.Sprintf(`(CASE %s WHEN '%s' THEN 0 WHEN '%s' THEN 1 WHEN '%s' THEN 2 WHEN '%s' THEN 3 ELSE %d END)`,
+		column, StatusStarted, StatusQueued, StatusProcessing, StatusTimeoutReported, terminalStatusRank)
+}
+
+var upsertTransitionGuard = fmt.Sprintf(`
+		WHERE %[1]s > %[2]s
+		   OR (EXCLUDED.status = etl_operation_runs.status AND %[2]s < %[3]d)`,
+	statusRankSQL("EXCLUDED.status"), statusRankSQL("etl_operation_runs.status"), terminalStatusRank)
+
 type executor interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Close()
 }
 
@@ -140,6 +153,28 @@ func (s *Store) RecoverStale(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// HasCompletedLoad сообщает, есть ли успешно завершенная загрузка за дату.
+func (s *Store) HasCompletedLoad(ctx context.Context, date string) (bool, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return false, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT 1 FROM etl_operation_runs
+		WHERE operation_type = 'load' AND date = $1 AND status = $2
+		LIMIT 1
+	`, date, StatusCompleted)
+	if err != nil {
+		return false, fmt.Errorf("query completed load: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if rows.Err() != nil {
+		return false, fmt.Errorf("iterate completed load: %w", rows.Err())
+	}
+	return found, nil
+}
+
 func (s *Store) poolOrErr() (executor, error) {
 	s.once.Do(func() {
 		s.pool, s.poolErr = s.openFn(s.cfg)
@@ -199,7 +234,7 @@ func (s *Store) upsert(ctx context.Context, record Record) error {
 			failed_stage = COALESCE(NULLIF(EXCLUDED.failed_stage, ''), etl_operation_runs.failed_stage),
 			timeout_report_sent = etl_operation_runs.timeout_report_sent OR EXCLUDED.timeout_report_sent,
 			crash_suspected = EXCLUDED.crash_suspected
-	`,
+	`+upsertTransitionGuard,
 		record.OperationID,
 		record.RequestID,
 		record.OperationType,

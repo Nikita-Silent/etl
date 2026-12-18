@@ -733,7 +733,7 @@ TestE2E_MalformedFile()
 
 ```
 data/
-└── response.txt                   # Реальный sample Frontol response для e2e/parser smoke tests
+└── response.txt                   # Обезличенный пример ответа Frontol (по одной строке на тип) для e2e/parser smoke tests
 
 tests/
 ├── integration/

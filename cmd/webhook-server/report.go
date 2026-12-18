@@ -30,6 +30,7 @@ type TransactionTypeStats struct {
 type WebhookReport struct {
 	RequestID          string                          `json:"request_id"`
 	Date               string                          `json:"date"`
+	Trigger            Trigger                         `json:"trigger,omitempty"`
 	Status             string                          `json:"status"`
 	StartTime          time.Time                       `json:"start_time"`
 	EndTime            time.Time                       `json:"end_time"`
@@ -48,18 +49,19 @@ type WebhookReport struct {
 }
 
 // runETLPipeline запускает ETL pipeline и отправляет отчет.
-func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger.Logger) {
+func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Trigger, log *logger.Logger) {
 	ctx := context.Background()
 	startTime := time.Now()
 	report := &WebhookReport{
 		RequestID: requestID,
 		Date:      date,
+		Trigger:   trigger,
 		StartTime: startTime,
 		Status:    "processing",
 	}
 
 	log.InfoContext(ctx, "Starting ETL pipeline",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"event", "etl_pipeline_start",
 	)
@@ -83,7 +85,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			report.ErrorMessage = err.Error()
 			report.Success = false
 			log.ErrorContext(ctx, "ETL pipeline failed",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"error", err.Error(),
 				"event", "etl_pipeline_failed",
 			)
@@ -124,7 +126,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 				logLevel = log.WarnContext
 			}
 			logLevel(ctx, "ETL pipeline completed",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"status", result.Status,
 				"files_processed", result.FilesProcessed,
 				"files_recovered", result.FilesRecovered,
@@ -177,7 +179,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 
 		if s.config.WebhookReportURL != "" {
 			log.InfoContext(ctx, "Sending webhook report",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"status", r.Status,
@@ -186,7 +188,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			)
 			s.sendWebhookReport(r)
 			log.InfoContext(ctx, "Webhook report sent",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"status", r.Status,
@@ -195,7 +197,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			)
 		} else if !webhookConfigured {
 			log.InfoContext(ctx, "Webhook report URL not configured, skipping report",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"final", final,
@@ -206,14 +208,14 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 
 	if s.config.WebhookTimeoutMinutes == 0 {
 		log.InfoContext(ctx, "Waiting for pipeline completion (no timeout configured)",
-			"log_kind", "loki_operational",
+			"log_kind", "operational",
 			"request_id", requestID,
 			"date", date,
 			"event", "waiting_pipeline_completion",
 		)
 		<-pipelineDone
 		log.InfoContext(ctx, "Pipeline execution finished, waiting for report",
-			"log_kind", "loki_operational",
+			"log_kind", "operational",
 			"request_id", requestID,
 			"date", date,
 			"event", "pipeline_done_waiting_report",
@@ -223,7 +225,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			sendReport(r, true)
 		case <-time.After(s.config.EffectiveWebhookReportResultWaitTimeout()):
 			log.WarnContext(ctx, "Timeout waiting for report",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"event", "report_timeout",
@@ -236,7 +238,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 		select {
 		case <-pipelineDone:
 			log.InfoContext(ctx, "Pipeline execution completed, waiting for report",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"event", "pipeline_done_waiting_report",
@@ -246,7 +248,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 				sendReport(r, true)
 			case <-time.After(s.config.EffectiveWebhookReportResultWaitTimeout()):
 				log.WarnContext(ctx, "Timeout waiting for report",
-					"log_kind", "loki_operational",
+					"log_kind", "operational",
 					"request_id", requestID,
 					"date", date,
 					"event", "report_timeout",
@@ -254,7 +256,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			}
 		case <-timeoutChan:
 			log.WarnContext(ctx, "Webhook timeout reached, sending current status",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"timeout_minutes", s.config.WebhookTimeoutMinutes,
@@ -264,6 +266,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			timeoutReport := &WebhookReport{
 				RequestID:          requestID,
 				Date:               date,
+				Trigger:            trigger,
 				StartTime:          startTime,
 				Status:             report.Status,
 				Success:            report.Success,
@@ -298,7 +301,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 			sendReport(timeoutReport, false)
 
 			log.InfoContext(ctx, "Timeout report sent, waiting for actual pipeline completion before releasing queue",
-				"log_kind", "loki_operational",
+				"log_kind", "operational",
 				"request_id", requestID,
 				"date", date,
 				"event", "waiting_pipeline_after_timeout_report",
@@ -309,7 +312,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 				sendReport(r, true)
 			case <-time.After(s.config.EffectiveWebhookReportResultWaitTimeout()):
 				log.WarnContext(ctx, "Timeout waiting for final report after pipeline completion",
-					"log_kind", "loki_operational",
+					"log_kind", "operational",
 					"request_id", requestID,
 					"date", date,
 					"event", "report_timeout_after_pipeline_completion",
@@ -324,7 +327,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 	reportMutex.Unlock()
 
 	log.InfoContext(ctx, "ETL pipeline execution finished",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"request_id", requestID,
 		"date", date,
 		"status", status,
@@ -333,7 +336,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, log *logger
 	)
 
 	log.InfoContext(ctx, "Pipeline fully completed, ready for next request",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"request_id", requestID,
 		"date", date,
 		"event", "pipeline_fully_completed",
