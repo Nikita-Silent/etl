@@ -2,7 +2,7 @@
 
 # Версии образов указаны явно (без ARG), чтобы Dependabot мог их обновлять.
 # Версия Go должна совпадать с toolchain в go.mod.
-FROM golang:1.27.1-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.24 AS builder
 
 RUN apk add --no-cache git ca-certificates
 WORKDIR /src

@@ -2,7 +2,7 @@ module github.com/user/go-frontol-loader
 
 go 1.27.0
 
-toolchain go1.27.1
+toolchain go1.27.5
 
 require (
 	github.com/bdpiprava/scalar-go v0.13.0
