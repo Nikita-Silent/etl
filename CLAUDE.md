@@ -107,13 +107,15 @@ curl -X POST http://localhost:8080/api/load \
 make etl-webhook-date DATE=2024-12-18
 ```
 
+`make etl-date DATE=...` runs the CLI loader inside the running `etl` container (`docker compose exec etl ./frontol-loader DATE`).
+
 ### Docker Operations
 ```bash
-# Start all services (includes auto-migrations)
-docker-compose up -d
+# Single compose.yml (Arcane). Services: etl (applies migrations on start) + ftp-server; PostgreSQL is external
+docker compose up -d --build
 
 # View logs
-docker-compose logs -f webhook-server
+docker compose logs -f etl
 
 # Run ETL via Docker
 make etl-date DATE=2024-12-18
@@ -189,7 +191,7 @@ All transaction tables use `(transaction_id_unique, source_folder)` as the compo
 **Migration System**:
 - golang-migrate/migrate library
 - Migrations in `pkg/migrate/migrations/NNNNNN_name.{up,down}.sql`
-- Init container runs migrations automatically on deployment
+- The `etl` container applies migrations on start (no separate migrate container)
 
 ### Interface-Based Design
 

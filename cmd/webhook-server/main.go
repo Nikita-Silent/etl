@@ -13,6 +13,8 @@ import (
 
 	"github.com/user/go-frontol-loader/pkg/config"
 	"github.com/user/go-frontol-loader/pkg/logger"
+	"github.com/user/go-frontol-loader/pkg/migrate"
+	"github.com/user/go-frontol-loader/pkg/models"
 	"github.com/user/go-frontol-loader/pkg/operations"
 	"github.com/user/go-frontol-loader/pkg/validation"
 )
@@ -350,10 +352,20 @@ func main() {
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Загружаем конфигурацию
-	cfg, err := config.LoadConfig()
+	cfg, err := config.LoadConfig("WEBHOOK_BEARER_TOKEN")
 	if err != nil {
 		slog.Error("Failed to load configuration",
 			"error", err.Error(),
+		)
+		os.Exit(1)
+	}
+
+	// Миграции при старте: отдельного контейнера migrate нет. Конкурентный запуск
+	// защищён блокировкой golang-migrate; при ошибке выходим, Docker перезапустит.
+	if err := migrateUp(cfg); err != nil {
+		slog.Error("Database migrations failed",
+			"error", err.Error(),
+			"event", "migrations_failed",
 		)
 		os.Exit(1)
 	}
@@ -366,4 +378,22 @@ func main() {
 		)
 		os.Exit(1)
 	}
+}
+
+func migrateUp(cfg *models.Config) error {
+	m, err := migrate.NewMigrator(cfg)
+	if err != nil {
+		return err
+	}
+	if err := m.Up(); err != nil {
+		_ = m.Close()
+		return err
+	}
+	status := m.GetStatus()
+	slog.Info("Database migrations applied",
+		"version", status.Version,
+		"dirty", status.Dirty,
+		"event", "migrations_applied",
+	)
+	return m.Close()
 }

@@ -15,7 +15,7 @@ ETL pipeline for processing Frontol 6 export files and loading them into Postgre
 - **Webhook Trigger**: Asynchronous ETL via HTTP
 - **Database Migrations**: Managed by `cmd/migrate`
 - **Structured Logging**: `slog` logging with context
-- **Docker-first**: Compose-based dev and test flows
+- **Docker-first**: one `compose.yml` for Arcane, built from source on the host
 
 ## 📚 Documentation
 
@@ -26,17 +26,23 @@ ETL pipeline for processing Frontol 6 export files and loading them into Postgre
 - **Testing guide:** `docs/test/TESTING.md`
 - **Coding rules:** `docs/coding/CODING_RULES.md`
 
-## 🚀 Quick Start (Docker)
+## 🚀 Quick Start (Docker / Arcane)
+
+Production runs in Arcane: Projects → Create Project → From Git Repo (this repository,
+`compose.yml`), Environment from `.env.example`, Build & Deploy. PostgreSQL is external
+(`DB_HOST`/`DB_PORT`). Details: `docs/infrastructure/DEPLOYMENT.md`.
+
+Without Arcane, from the repository root:
 
 ```bash
 # 1. Code from main
 git pull
 
-# 2. Setup env (first run only): fill DB_*, FTP_*, KASSA_STRUCTURE,
-#    WEBHOOK_BEARER_TOKEN, SCHEDULE_TIME, TZ
-cp env.example .env
+# 2. Setup env (first run only): fill the (!) variables — DB_HOST, DB_USER,
+#    DB_PASSWORD, FTP_PASSWORD, KASSA_STRUCTURE, WEBHOOK_BEARER_TOKEN
+cp .env.example .env
 
-# 3. Build and start (migrations run automatically before the services)
+# 3. Build and start (etl applies migrations on start; missing variables are listed and it exits)
 docker compose up -d --build
 
 # Health check

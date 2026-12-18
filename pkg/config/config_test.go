@@ -142,6 +142,8 @@ func TestParseKassaStructure(t *testing.T) {
 }
 
 func TestLoadConfig_Validation(t *testing.T) {
+	t.Setenv("DB_HOST", "db")
+	t.Setenv("DB_USER", "user")
 	// Save original env vars
 	origDBPass := os.Getenv("DB_PASSWORD")
 	origFTPUser := os.Getenv("FTP_USER")
@@ -425,7 +427,7 @@ func TestValidateConfig(t *testing.T) {
 				}
 			},
 			wantErr:   true,
-			errSubstr: "KASSA_STRUCTURE is required",
+			errSubstr: "missing required environment variables: KASSA_STRUCTURE",
 		},
 		{
 			name: "valid SCHEDULE_TIME",
@@ -449,7 +451,7 @@ func TestValidateConfig(t *testing.T) {
 			// Save original env vars
 			envBackup := make(map[string]string)
 			envKeys := []string{
-				"DB_PASSWORD", "FTP_USER", "FTP_PASSWORD", "DB_PORT", "BATCH_SIZE", "MAX_RETRIES", "LOG_LEVEL",
+				"DB_HOST", "DB_USER", "DB_PASSWORD", "FTP_USER", "FTP_PASSWORD", "DB_PORT", "BATCH_SIZE", "MAX_RETRIES", "LOG_LEVEL",
 				"LOG_FORMAT", "KASSA_STRUCTURE", "DB_CONNECT_TIMEOUT_SECONDS", "FTP_CONNECT_TIMEOUT_SECONDS",
 				"PIPELINE_LOAD_TIMEOUT_MINUTES", "CLI_RUN_TIMEOUT_MINUTES", "OPERATION_STALE_TIMEOUT_MINUTES", "WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS",
 				"WEBHOOK_REPORT_RESULT_WAIT_SECONDS", "HTTP_READ_HEADER_TIMEOUT_SECONDS", "HTTP_READ_TIMEOUT_SECONDS",
@@ -471,6 +473,8 @@ func TestValidateConfig(t *testing.T) {
 
 			// Base required envs
 			baseEnv := map[string]string{
+				"DB_HOST":         "db",
+				"DB_USER":         "user",
 				"DB_PASSWORD":     "pass",
 				"FTP_USER":        "user",
 				"FTP_PASSWORD":    "pass",
@@ -527,6 +531,8 @@ func TestLoadFTPConfig_InvalidPorts(t *testing.T) {
 }
 
 func TestLoadConfig_WebhookAuthDisabled(t *testing.T) {
+	t.Setenv("DB_HOST", "db")
+	t.Setenv("DB_USER", "user")
 	t.Setenv("DB_PASSWORD", "pass")
 	t.Setenv("FTP_USER", "user")
 	t.Setenv("FTP_PASSWORD", "pass")
@@ -566,5 +572,26 @@ func TestLoadFTPConfigRequiresPassword(t *testing.T) {
 	t.Setenv("FTP_PASSWORD", "")
 	if _, err := LoadFTPConfig(); err == nil || !strings.Contains(err.Error(), "FTP_PASSWORD") {
 		t.Fatalf("LoadFTPConfig() err = %v, want FTP_PASSWORD is required", err)
+	}
+}
+
+// Все незаданные обязательные переменные перечисляются одной ошибкой; токен не
+// нужен при WEBHOOK_AUTH_DISABLED=true.
+func TestLoadConfigListsAllMissingRequired(t *testing.T) {
+	t.Chdir(t.TempDir()) // без .env из рабочей копии
+	for _, key := range []string{"DB_HOST", "DB_USER", "DB_PASSWORD", "FTP_USER", "FTP_PASSWORD", "KASSA_STRUCTURE", "WEBHOOK_BEARER_TOKEN", "WEBHOOK_AUTH_DISABLED"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("DB_USER", "user")
+
+	_, err := LoadConfig("WEBHOOK_BEARER_TOKEN")
+	want := "missing required environment variables: DB_HOST, DB_PASSWORD, FTP_USER, FTP_PASSWORD, KASSA_STRUCTURE, WEBHOOK_BEARER_TOKEN"
+	if err == nil || err.Error() != want {
+		t.Fatalf("LoadConfig() err = %v, want %q", err, want)
+	}
+
+	t.Setenv("WEBHOOK_AUTH_DISABLED", "true")
+	if _, err := LoadConfig("WEBHOOK_BEARER_TOKEN"); err == nil || strings.Contains(err.Error(), "WEBHOOK_BEARER_TOKEN") {
+		t.Fatalf("LoadConfig() err = %v, want token not required when auth is disabled", err)
 	}
 }

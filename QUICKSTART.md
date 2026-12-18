@@ -4,25 +4,26 @@
 
 ## Перед стартом
 
-- PostgreSQL в этом репозитории внешний, его нет в `docker-compose.yml`.
-- Нужны заполненные `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` в `.env`.
+- PostgreSQL в этом репозитории внешний, его нет в `compose.yml`.
+- Нужны заполненные переменные с `(!)` из `.env.example`; без них `etl` выходит с перечнем недостающих.
 
 ## За 5 минут
 
 ```bash
-cp env.example .env
+cp .env.example .env
 # отредактируйте .env
 
-docker compose up -d
-docker compose ps
+docker compose up -d --build   # миграции применяет etl при старте
+docker compose ps -a
 
 curl http://localhost:${SERVER_PORT:-8080}/api/health
 
 curl -X POST http://localhost:${SERVER_PORT:-8080}/api/load \
+  -H "Authorization: Bearer $WEBHOOK_BEARER_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"date": "2024-12-18"}'
 
-docker compose logs -f webhook-server
+docker compose logs -f etl
 ```
 
 Ожидаемый health-ответ:
@@ -52,21 +53,20 @@ docker compose logs -f webhook-server
 ## Полезные команды
 
 ```bash
-# повторно применить миграции вручную
-docker compose run --rm migrate
+# версия схемы (миграции применяет etl при каждом старте)
+docker compose exec etl ./migrate version
 
-# ручной ETL через CLI
-docker compose run --rm clear-requests
-sleep 60
-docker compose run --rm loader ./frontol-loader 2024-12-18
+# синхронный ETL через CLI в том же контейнере (запрос, ожидание ответа и загрузка)
+docker compose exec etl ./frontol-loader 2024-12-18
 
 # тест парсера
-docker compose run --rm parser-test ./parser-test /app/data/response.txt
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./parser-test /app/data/response.txt
 ```
 
 ## Куда смотреть дальше
 
 - [DOCKER_COMPOSE_GUIDE.md](DOCKER_COMPOSE_GUIDE.md)
+- [docs/infrastructure/DEPLOYMENT.md](docs/infrastructure/DEPLOYMENT.md) — Arcane, внешняя БД, первый запуск
 - [docs/infrastructure/API.md](docs/infrastructure/API.md)
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
 - [MAKEFILE_REFERENCE.md](MAKEFILE_REFERENCE.md)

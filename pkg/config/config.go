@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,10 +12,38 @@ import (
 	"github.com/user/go-frontol-loader/pkg/models"
 )
 
-// LoadConfig loads configuration from .env file and environment variables
-func LoadConfig() (*models.Config, error) {
+// requiredEnv — без них не работает ни сервер, ни CLI. У DB_HOST и DB_USER есть
+// дефолты для локального запуска, но в контейнере они указывали бы не на ту базу.
+var requiredEnv = []string{"DB_HOST", "DB_USER", "DB_PASSWORD", "FTP_USER", "FTP_PASSWORD", "KASSA_STRUCTURE"}
+
+// checkRequiredEnv перечисляет все незаданные обязательные переменные разом: compose
+// передаёт их пустыми строками, и сервис должен выйти с полным списком, а не по одной.
+// WEBHOOK_BEARER_TOKEN из extra не нужен при WEBHOOK_AUTH_DISABLED=true.
+func checkRequiredEnv(extra []string) error {
+	authDisabled, _ := strconv.ParseBool(os.Getenv("WEBHOOK_AUTH_DISABLED"))
+	var missing []string
+	for _, key := range append(slices.Clone(requiredEnv), extra...) {
+		if key == "WEBHOOK_BEARER_TOKEN" && authDisabled {
+			continue
+		}
+		if strings.TrimSpace(os.Getenv(key)) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// LoadConfig loads configuration from .env file and environment variables.
+// extraRequired — обязательные переменные конкретной программы сверх общих.
+func LoadConfig(extraRequired ...string) (*models.Config, error) {
 	// Load .env file if it exists
 	_ = godotenv.Load() // .env file is optional, continue with environment variables
+	if err := checkRequiredEnv(extraRequired); err != nil {
+		return nil, err
+	}
 	loader := newEnvLoader()
 
 	dbPort, err := loader.getEnvAsIntStrict("DB_PORT", 5432)

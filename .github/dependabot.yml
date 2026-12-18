@@ -43,7 +43,7 @@ updates:
       - "dependencies"
       - "docker"
 
-  # Образы в docker-compose*.yml
+  # Образы в compose-файлах (compose.yml, docker-compose.test.yml)
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:

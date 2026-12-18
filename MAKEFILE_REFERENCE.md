@@ -9,16 +9,14 @@
 | `make build` | Собрать Docker-образы |
 | `make up` | Запустить compose-стек |
 | `make down` | Остановить compose-стек |
-| `make dev` | Запуск с `docker-compose.override.yml` |
-| `make prod` | Запуск с `docker-compose.prod.yml` |
+| `make dev` | Запуск с `compose.dev.yml` поверх `compose.yml` |
 | `make logs` | Все логи compose |
-| `make logs-webhook` | Логи `webhook-server` |
+| `make logs-webhook` | Логи сервиса `etl` |
 | `make logs-ftp` | Логи `ftp-server` |
-| `make logs-db` | Сообщение о том, что PostgreSQL внешний |
-| `make status` | `docker-compose ps` |
+| `make status` | `docker compose ps -a` |
 | `make restart` | Перезапуск сервисов |
 | `make clean` | Остановить и удалить контейнеры, volumes и образы |
-| `make shell` | Shell внутри `webhook-server` |
+| `make shell` | Shell внутри `etl` |
 | `make stats` | `docker stats` |
 | `make health` | `curl` в локальный `/api/health` |
 
@@ -26,16 +24,13 @@
 
 | Команда | Описание |
 |---------|----------|
-| `make etl` | Полный ETL для текущей даты через CLI pipeline |
-| `make etl-date DATE=YYYY-MM-DD` | Полный ETL для указанной даты |
-| `make etl-webhook` | Триггер ETL через `/api/load` для текущей даты |
+| `make etl-date DATE=YYYY-MM-DD` | Синхронная CLI-загрузка в работающем контейнере `etl` (`docker compose exec`) |
+| `make etl-webhook` | Триггер ETL через `/api/load` за вчера |
 | `make etl-webhook-date DATE=YYYY-MM-DD` | Триггер ETL через `/api/load` для даты |
-| `make loader` | Ручной запуск `loader` |
-| `make loader-date DATE=YYYY-MM-DD` | Ручной запуск `loader` для даты |
-| `make send-request` | Отправить `request.txt` |
+| `make loader-date DATE=YYYY-MM-DD` | То же, что `etl-date` |
+| `make send-request` | Отправить `request.txt` (сервис `tools` из `compose.dev.yml`) |
 | `make clear-requests` | Очистить FTP request/response |
 | `make clear-db` | Очистить данные через `clear-db` CLI |
-| `make clear-db-sql` | Очистить данные через SQL-скрипт |
 
 ## Локальная разработка
 
@@ -56,7 +51,6 @@
 | `make test-reliability` | Фокусный regression suite |
 | `make test-verbose` | `go test -v ./...` |
 | `make test-coverage` | Покрытие и `coverage.html` |
-| `make test-ftp-structure` | Интеграционный тест FTP структуры |
 | `make test-race` | Race detector на всем проекте |
 | `make test-race-critical` | Race detector на критичных пакетах |
 | `make test-bench` | Бенчмарки |

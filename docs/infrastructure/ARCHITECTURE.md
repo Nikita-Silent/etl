@@ -137,7 +137,7 @@
 │   └── test/TESTING.md                  # Тестирование
 │
 ├── Dockerfile                     # Docker образ приложений
-├── docker-compose.yml             # Оркестрация сервисов
+├── compose.yml             # Оркестрация сервисов
 ├── Makefile                       # Команды автоматизации
 └── .golangci.yml                  # Конфигурация линтера
 ```
@@ -327,9 +327,9 @@ func (p *Pipeline) Run(ctx context.Context, date string) error {
 ### Поток миграций
 
 ```
-┌────────────────┐
-│ Init Container │ (при docker-compose up)
-└────────┬───────┘
+┌──────────────────────┐
+│ Старт контейнера etl │ (webhook-server до приёма запросов)
+└────────┬─────────────┘
          │
          ▼
 ┌────────────────────────────────┐
@@ -358,8 +358,8 @@ func (p *Pipeline) Run(ctx context.Context, date string) error {
 ├──────────────────────────────────────────────────────────────┤
 │                                                               │
 │  ┌─────────────────┐         ┌──────────────────┐           │
-│  │  Init Container │────────▶│  PostgreSQL DB   │           │
-│  │   (Migrations)  │         │   (External)     │           │
+│  │  etl: миграции  │────────▶│  PostgreSQL DB   │           │
+│  │   при старте    │         │   (External)     │           │
 │  └─────────────────┘         └──────────────────┘           │
 │                                        ▲                      │
 │                                        │                      │

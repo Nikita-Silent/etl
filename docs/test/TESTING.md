@@ -16,7 +16,7 @@ go version
 
 # Проверка Docker и Docker Compose
 docker --version
-docker-compose --version
+docker compose --version
 
 # Проверка golangci-lint (для линтера)
 golangci-lint --version
@@ -26,7 +26,7 @@ golangci-lint --version
 
 ```bash
 # Скопировать пример конфигурации
-cp env.example .env
+cp .env.example .env
 
 # Отредактировать .env (установить пароли)
 nano .env
@@ -298,7 +298,7 @@ make logs-webhook
 ./parser-test data/response.txt
 
 # Или через Docker
-docker-compose run --rm parser-test ./parser-test /app/data/response.txt
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./parser-test /app/data/response.txt
 ```
 
 **Ожидаемый результат:** Успешный парсинг транзакций из файла.
@@ -380,7 +380,7 @@ go run test_ftp.go
 ./send-request
 
 # Или через Docker
-docker-compose run --rm send-request
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./send-request
 ```
 
 ### Очистка папок
@@ -390,7 +390,7 @@ docker-compose run --rm send-request
 ./clear-requests
 
 # Или через Docker
-docker-compose run --rm clear-requests
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./clear-requests
 ```
 
 ---

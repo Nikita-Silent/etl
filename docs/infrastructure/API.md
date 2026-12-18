@@ -245,13 +245,13 @@ ETL Pipeline (в фоне):
 
 ```bash
 # Просмотр логов в реальном времени
-docker-compose logs -f webhook-server
+docker compose logs -f etl
 
 # Поиск по operation_id
-docker-compose logs webhook-server | grep 'operation_id="op_1234567890"'
+docker compose logs etl | grep 'operation_id="op_1234567890"'
 
 # Поиск по request_id
-docker-compose logs webhook-server | grep "req_1234567890"
+docker compose logs etl | grep "req_1234567890"
 ```
 
 ---
@@ -313,8 +313,8 @@ curl -X POST http://localhost:$SERVER_PORT/api/load \
 ./frontol-loader 2024-12-18
 
 # Через Docker Compose
-docker-compose run --rm loader
-docker-compose run --rm loader ./frontol-loader 2024-12-18
+docker compose exec etl ./frontol-loader
+docker compose exec etl ./frontol-loader 2024-12-18
 ```
 
 **Аргументы:**
@@ -386,7 +386,7 @@ make migrate-version
 ./parser-test /path/to/file.txt
 
 # Через Docker
-docker-compose run --rm parser-test ./parser-test /app/data/response.txt
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./parser-test /app/data/response.txt
 ```
 
 **Пример вывода:**
@@ -411,7 +411,7 @@ Transactions parsed: 15 types
 ./send-request
 
 # Через Docker
-docker-compose run --rm send-request
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./send-request
 ```
 
 **Что делает:**
@@ -431,7 +431,7 @@ docker-compose run --rm send-request
 ./clear-requests
 
 # Через Docker
-docker-compose run --rm clear-requests
+docker compose -f compose.yml -f compose.dev.yml run --rm tools ./clear-requests
 ```
 
 **Что делает:**
@@ -585,7 +585,7 @@ echo "ETL started with request_id: $REQUEST_ID"
 
 # 3. Мониторинг логов
 echo "Monitoring logs..."
-docker-compose logs -f webhook-server | grep "$REQUEST_ID"
+docker compose logs -f etl | grep "$REQUEST_ID"
 ```
 
 **Использование:**
@@ -635,17 +635,17 @@ exit 1
 
 ```bash
 # Все логи webhook-server
-docker-compose logs webhook-server
+docker compose logs etl
 
 # В реальном времени
-docker-compose logs -f webhook-server
+docker compose logs -f etl
 
 # Фильтрация по уровню
-docker-compose logs webhook-server | grep ERROR
-docker-compose logs webhook-server | grep "request_id=req_123"
+docker compose logs etl | grep ERROR
+docker compose logs etl | grep "request_id=req_123"
 
 # Последние 100 строк
-docker-compose logs --tail 100 webhook-server
+docker compose logs --tail 100 etl
 ```
 
 ### Формат логов (JSON)

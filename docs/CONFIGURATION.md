@@ -146,14 +146,14 @@ LOG_LEVEL=info
 | `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут исходящего HTTP запроса с webhook отчетом |
 | `WEBHOOK_REPORT_RESULT_WAIT_SECONDS` | ❌ Нет | `5` | Сколько ждать готовый отчет после завершения pipeline before warning |
 | `WEBHOOK_BEARER_TOKEN` | ⚠️ Да, если не `WEBHOOK_AUTH_DISABLED=true` | - | Bearer token для авторизации API |
-| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. В `docker-compose.override.yml` (dev) по умолчанию `true` |
+| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. В `compose.dev.yml` (dev) по умолчанию `true` |
 | `HTTP_READ_HEADER_TIMEOUT_SECONDS` | ❌ Нет | `5` | `http.Server` read header timeout |
 | `HTTP_READ_TIMEOUT_SECONDS` | ❌ Нет | `15` | `http.Server` read timeout |
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
 | `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`); там же повторы незавершённых дат за 7 дней. Пусто = встроенный планировщик выключен |
-| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса, имя IANA (например `Europe/Moscow`; неверное имя — ошибка старта): в нем считаются `SCHEDULE_TIME` и «вчера», у webhook-server и loader |
+| `TZ` | ❌ Нет | `UTC` (в `compose.yml` — `Europe/Moscow`) | Часовой пояс процесса, имя IANA (например `Europe/Moscow`; неверное имя — ошибка старта): в нем считаются `SCHEDULE_TIME` и «вчера», у webhook-server и loader |
 
 **Пример:**
 
@@ -169,8 +169,26 @@ TZ=Europe/Moscow
 
 **Встроенный планировщик:** при заданном `SCHEDULE_TIME` webhook-server сам догружает последние 7 дней (`sweep`), внешний cron не нужен. `sweep` запускается при старте сервера, в `SCHEDULE_TIME` и раз в 3 часа. Он ставит в очередь `load` (ту же, что у `POST /api/load`) каждую дату от «сегодня − 7» до «вчера», по которой в `etl_operation_runs` нет загрузки (`load` или `cli_load`) со статусом `completed`, а последняя попытка `load` была больше 3 ч назад (после 8 попыток — больше 24 ч назад). «Вчера» берётся только после сегодняшнего `SCHEDULE_TIME`, даты ставятся от новых к старым. Дату старше 7 дней `sweep` не трогает, её ставят вручную. Окно, интервал и порог попыток — константы в коде. Отчет на `WEBHOOK_REPORT_URL` содержит поле `trigger`: `api` или `schedule`.
 
+### Compose (`compose.yml`)
+
+В `compose.yml` все переменные заданы как `${VAR:-}` или с безопасным дефолтом: `docker compose config` и `build` проходят без `.env`. Обязательные проверяет приложение (ниже).
+
+| Переменная | По умолчанию | Описание |
+|------------|--------------|----------|
+| `BIND_ADDRESS` | `0.0.0.0` | Адрес хоста, на котором публикуются порты HTTP и FTP (подсеть касс; наружу в интернет не пробрасывать) |
+| `SERVER_PORT` | `8080` | Порт HTTP **на хосте**; внутри контейнера сервер всегда слушает 8080 |
+| `FTP_PORT` | `21` | Порт FTP **на хосте**; внутри сети `etl` ходит на `ftp-server:21` |
+| `PASV_MIN_PORT`/`PASV_MAX_PORT` | `30000`/`30009` | Пассивные порты FTP, публикуются один в один |
+| `PUBLICHOST` | пусто | IP хоста в подсети касс, который FTP сообщает в пассивном режиме |
+| `TZ` | `Europe/Moscow` | Зона для `etl` и `ftp-server` |
+| `ETL_MEM_LIMIT`/`FTP_MEM_LIMIT` | `512m`/`256m` | Лимиты памяти контейнеров |
+| `ETL_IMAGE_TAG` | `local` | Тег локально собранного образа `frontol-etl` |
+
+`FTP_HOST` в compose не настраивается: FTP — сервис `ftp-server` этого проекта.
+
 ## Поведение валидации
 
+- Обязательные переменные `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, а у webhook-server ещё `WEBHOOK_BEARER_TOKEN` (если не `WEBHOOK_AUTH_DISABLED=true`), проверяются при старте разом: процесс выходит с ошибкой `missing required environment variables: ...` и перечнем всех незаданных.
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
 - Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
@@ -269,7 +287,7 @@ WEBHOOK_BEARER_TOKEN=
 
 ```bash
 cp .env.development .env
-docker-compose up -d
+docker compose up -d
 ```
 
 ---
@@ -318,7 +336,7 @@ WEBHOOK_BEARER_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```bash
 # На production сервере
 cp .env.production .env
-docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+docker compose up -d
 ```
 
 ---
@@ -404,7 +422,7 @@ DB_SSLMODE=verify-full
 # .gitignore (уже добавлено)
 .env
 .env.*
-!env.example
+!.env.example
 ```
 
 ### 5. Используйте Bearer token для webhook
@@ -446,23 +464,23 @@ func validateConfig(cfg *Config) error {
 
 ```bash
 # Проверка всех переменных
-docker-compose config
+docker compose config
 
 # Проверка конкретной переменной
-docker-compose config | grep DB_HOST
+docker compose config | grep DB_HOST
 
 # Проверка в реальном времени (внутри контейнера)
-docker-compose exec webhook-server env | grep DB_
+docker compose exec etl env | grep DB_
 ```
 
-### Синтаксис в docker-compose.yml
+### Синтаксис в compose.yml
 
 ```yaml
 # Формат
 ${VARIABLE_NAME:-default_value}
 
 # Примеры:
-DB_HOST: ${DB_HOST}  # Обязательная (no default)
+DB_HOST: ${DB_HOST:-}  # Обязательная: пустую проверяет приложение при старте
 DB_PORT: ${DB_PORT:-5432}  # Опциональная (default 5432)
 ```
 
@@ -542,8 +560,8 @@ cat .env | grep DB_HOST
 echo "DB_HOST=postgres.example.com" >> .env
 
 # Перезапустить
-docker-compose down
-docker-compose up -d
+docker compose down
+docker compose up -d
 ```
 
 ### Значение неправильное
@@ -555,10 +573,10 @@ docker-compose up -d
 cat .env | grep DB_HOST
 
 # Что использует docker compose
-docker-compose config | grep DB_HOST
+docker compose config | grep DB_HOST
 
 # В реальном времени в контейнере
-docker-compose exec webhook-server env | grep DB_HOST
+docker compose exec etl env | grep DB_HOST
 ```
 
 ### Пароль с специальными символами

@@ -21,6 +21,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Корень FTP в томе создаёт сам сервер (отдельного init-контейнера нет); папки касс
+	// создаёт ETL при подключении.
+	if err := os.MkdirAll(cfg.FTPRootPath, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to create FTP root %s: %v\n", cfg.FTPRootPath, err)
+		os.Exit(1)
+	}
+
 	// Initialize logger
 	log := logger.New(logger.Config{
 		Level:   cfg.LogLevel,

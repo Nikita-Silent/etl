@@ -55,13 +55,15 @@ COPY --from=builder /src/pkg/migrate/migrations /app/migrations
 COPY --chown=appuser:appgroup api/openapi.yaml /app/api/openapi.yaml
 
 RUN install -d -o appuser -g appgroup /app/tmp/frontol
+# Том FTP монтируется сюда: новый том наследует владельца ftpuser (ftp-server работает под 1000)
+RUN install -d -o ftpuser -g ftpgroup /home/ftp
 
 USER appuser
 EXPOSE 8080
 CMD ["./webhook-server"]
 
-# Служебные и опасные утилиты (clear-db и т.п.) — только для ручного запуска:
-#   docker compose run --rm tools ./clear-db --confirm
+# Служебные и опасные утилиты (clear-db и т.п.) — только для ручного запуска,
+# в compose.yml их нет: docker compose -f compose.yml -f compose.dev.yml run --rm tools ./clear-db --confirm
 FROM base AS tools
 
 COPY --from=builder /out/frontol-loader-local /app/frontol-loader-local

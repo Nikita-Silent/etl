@@ -1,0 +1,108 @@
+# Frontol ETL для Arcane: Projects → Create Project → From Git Repo (этот репозиторий),
+# compose-файл compose.yml, переменные — по .env.example. Без Arcane, из корня клона:
+#   cp .env.example .env && docker compose up -d --build
+#
+# Два сервиса: etl (webhook-server + планировщик + CLI frontol-loader) и ftp-server.
+# PostgreSQL внешний: в compose его нет, адрес — DB_HOST/DB_PORT.
+# Миграции выполняет etl при старте; отдельных init-контейнеров нет.
+# Образ собирается на машине из исходников и никуда не публикуется (pull_policy: never).
+# Переменные без значения — пустая строка, а не ошибка compose: `config`/`build` проходят без .env;
+# обязательные проверяет приложение при старте и выходит с перечнем недостающих.
+# Dev-настройки и утилиты — в compose.dev.yml, Arcane его не подхватывает.
+name: frontol-etl
+
+x-db-env: &db-env
+  DB_HOST: ${DB_HOST:-}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_USER: ${DB_USER:-}
+  DB_PASSWORD: ${DB_PASSWORD:-}
+  DB_NAME: ${DB_NAME:-kassa_db}
+  DB_SSLMODE: ${DB_SSLMODE:-disable}
+  DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-}
+
+services:
+  etl:
+    image: frontol-etl:${ETL_IMAGE_TAG:-local}
+    build: { context: ., target: runtime }
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      ftp-server: { condition: service_started }
+    stop_grace_period: 40s
+    mem_limit: ${ETL_MEM_LIMIT:-512m}
+    # Для касс и опроса из локальной подсети; наружу в интернет не пробрасывать
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${SERVER_PORT:-8080}:8080"]
+    environment:
+      <<: *db-env
+      # FTP — сервис ftp-server этого проекта, по внутренней сети
+      FTP_HOST: ftp-server
+      FTP_PORT: "21"
+      FTP_USER: ${FTP_USER:-frontol}
+      FTP_PASSWORD: ${FTP_PASSWORD:-}
+      FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
+      FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
+      FTP_CONNECT_TIMEOUT_SECONDS: ${FTP_CONNECT_TIMEOUT_SECONDS:-}
+      FTP_POOL_SIZE: ${FTP_POOL_SIZE:-}
+      KASSA_STRUCTURE: ${KASSA_STRUCTURE:-}
+      LOCAL_DIR: /app/tmp/frontol
+      BATCH_SIZE: ${BATCH_SIZE:-}
+      MAX_RETRIES: ${MAX_RETRIES:-}
+      RETRY_DELAY_SECONDS: ${RETRY_DELAY_SECONDS:-}
+      WAIT_DELAY_MINUTES: ${WAIT_DELAY_MINUTES:-}
+      RESPONSE_POLL_INTERVAL_SECONDS: ${RESPONSE_POLL_INTERVAL_SECONDS:-}
+      PIPELINE_LOAD_TIMEOUT_MINUTES: ${PIPELINE_LOAD_TIMEOUT_MINUTES:-}
+      CLI_RUN_TIMEOUT_MINUTES: ${CLI_RUN_TIMEOUT_MINUTES:-}
+      OPERATION_STALE_TIMEOUT_MINUTES: ${OPERATION_STALE_TIMEOUT_MINUTES:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_BACKEND: ${LOG_BACKEND:-zerolog}
+      SERVER_PORT: "8080"
+      WEBHOOK_BEARER_TOKEN: ${WEBHOOK_BEARER_TOKEN:-}
+      WEBHOOK_AUTH_DISABLED: ${WEBHOOK_AUTH_DISABLED:-false}
+      WEBHOOK_REPORT_URL: ${WEBHOOK_REPORT_URL:-}
+      WEBHOOK_TIMEOUT_MINUTES: ${WEBHOOK_TIMEOUT_MINUTES:-}
+      WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS: ${WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS:-}
+      WEBHOOK_REPORT_RESULT_WAIT_SECONDS: ${WEBHOOK_REPORT_RESULT_WAIT_SECONDS:-}
+      HTTP_READ_HEADER_TIMEOUT_SECONDS: ${HTTP_READ_HEADER_TIMEOUT_SECONDS:-}
+      HTTP_READ_TIMEOUT_SECONDS: ${HTTP_READ_TIMEOUT_SECONDS:-}
+      HTTP_WRITE_TIMEOUT_SECONDS: ${HTTP_WRITE_TIMEOUT_SECONDS:-}
+      HTTP_IDLE_TIMEOUT_SECONDS: ${HTTP_IDLE_TIMEOUT_SECONDS:-}
+      SHUTDOWN_TIMEOUT_SECONDS: ${SHUTDOWN_TIMEOUT_SECONDS:-}
+      # Ежедневная загрузка за вчера (HH:MM по TZ, пусто = выключено)
+      SCHEDULE_TIME: ${SCHEDULE_TIME:-}
+      TZ: ${TZ:-Europe/Moscow}
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 30s
+      start_period: 30s
+      retries: 3
+
+  ftp-server:
+    # тот же образ, его собирает сервис etl
+    image: frontol-etl:${ETL_IMAGE_TAG:-local}
+    pull_policy: never
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["./ftp-server"]
+    mem_limit: ${FTP_MEM_LIMIT:-256m}
+    # Кассы в локальной подсети. Пассивные порты публикуются один в один: сервер сообщает их клиенту
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${FTP_PORT:-21}:21"
+      - "${BIND_ADDRESS:-0.0.0.0}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}"
+    environment:
+      FTP_PORT: "21"
+      FTP_USER: ${FTP_USER:-frontol}
+      FTP_PASSWORD: ${FTP_PASSWORD:-}
+      # Адрес хоста в подсети касс для пассивного режима
+      PUBLICHOST: ${PUBLICHOST:-}
+      PASV_MIN_PORT: ${PASV_MIN_PORT:-30000}
+      PASV_MAX_PORT: ${PASV_MAX_PORT:-30009}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_BACKEND: ${LOG_BACKEND:-zerolog}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ftp_data:/home/ftp
+
+volumes:
+  ftp_data: {}
