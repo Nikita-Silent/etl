@@ -699,3 +699,22 @@ func TestHealthHandler_LastLoadCheckErrorIsUnknownWithoutDetails(t *testing.T) {
 		t.Fatalf("body = %s, want last_load unknown without error text", body)
 	}
 }
+
+// Зависший запрос свежести (БД недоступна по сети) обрывается по таймауту и даёт unknown.
+func TestHealthHandler_LastLoadCheckHangsIsUnknown(t *testing.T) {
+	s := newTestServer(t, "")
+	origFn, origTimeout := lastCompletedLoadFunc, lastLoadCheckTimeout
+	lastLoadCheckTimeout = 50 * time.Millisecond
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { lastCompletedLoadFunc, lastLoadCheckTimeout = origFn, origTimeout })
+
+	rec := httptest.NewRecorder()
+	s.healthHandler(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"last_load":{"status":"unknown"}`) {
+		t.Fatalf("status = %d, body = %s, want 503 with last_load unknown", rec.Code, rec.Body.String())
+	}
+}

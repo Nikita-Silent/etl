@@ -16,6 +16,8 @@ import (
 // (алерт Uptime Kuma). Ежедневная загрузка плюс запас на её длительность.
 const loadStaleAfter = 26 * time.Hour
 
+var lastLoadCheckTimeout = 5 * time.Second
+
 var (
 	processStartedAt      = time.Now()
 	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
@@ -67,7 +69,10 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Свежесть, которую не удалось проверить, — тоже алерт: иначе Kuma не заметит
 	// отсутствие загрузок. Текст ошибки только в журнал, наружу — статус.
-	lastCompleted, err := lastCompletedLoadFunc(r.Context(), s)
+	// Без своего таймаута запрос висит, пока БД недоступна по сети, и Kuma видит таймаут вместо 503.
+	lastLoadCtx, cancel := context.WithTimeout(r.Context(), lastLoadCheckTimeout)
+	lastCompleted, err := lastCompletedLoadFunc(lastLoadCtx, s)
+	cancel()
 	lastLoadStatus := "healthy"
 	switch {
 	case err != nil:
