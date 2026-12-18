@@ -3,12 +3,13 @@
 ## 📋 Содержание
 
 1. [Обзор](#обзор)
-2. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
-3. [Systemd Service](#systemd-service)
-4. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
-5. [Monitoring и Health Checks](#monitoring-и-health-checks)
-6. [Backup и Recovery](#backup-и-recovery)
-7. [Security Best Practices](#security-best-practices)
+2. [Запуск и обновление](#-запуск-и-обновление)
+3. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
+4. [Systemd Service](#systemd-service)
+5. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
+6. [Monitoring и Health Checks](#monitoring-и-health-checks)
+7. [Backup и Recovery](#backup-и-recovery)
+8. [Security Best Practices](#security-best-practices)
 
 ---
 
@@ -22,36 +23,65 @@ Frontol ETL может быть развернут в production несколь�
 
 ---
 
-## 🤖 CI/CD (Автосборка Docker)
+## 🏷 Запуск и обновление
 
-В репозитории настроена GitHub Actions сборка Docker-образа при каждом пуше.
-Публикация образа в GHCR выполняется только для `main`, `master` и тегов `v*`.
+Образы и бинарники никуда не публикуются: образ собирается на прод-машине из исходников `main`. Весь запуск — три шага:
 
-**Где смотреть:**
-- Workflow: `.github/workflows/docker.yml`
-- Registry: `ghcr.io/<owner>/<repo>`
+```bash
+git pull                       # код из main
+cp env.example .env            # только при первом запуске, затем заполнить .env (ниже)
+docker compose up -d --build   # сборка образа; migrate применяет миграции до старта сервисов
+```
+
+- В `.env` обязательно заполнить: `DB_*`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, `WEBHOOK_BEARER_TOKEN`, `SCHEDULE_TIME` (например `06:30`) и `TZ` (имя зоны IANA, например `Europe/Moscow`). Без `DB_PASSWORD`, `FTP_PASSWORD` и токена (или `WEBHOOK_AUTH_DISABLED=true`) сервисы не стартуют, с неверным `TZ` тоже.
+- Строка `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` из `env.example` остаётся в `.env`: по ней `docker compose` берёт прод-настройки и не подхватывает `docker-compose.override.yml` (он для локальной разработки).
+- **`.env` уже есть с прошлого релиза:** `cp` не нужен, но в него один раз дописать из `env.example` строки `COMPOSE_FILE`, `SCHEDULE_TIME` и `TZ`. `COMPOSE_FILE`, экспортированный в shell, перекрывает `.env`; `docker compose config | grep -m1 WAIT_DELAY_MINUTES` должен показать `5`.
+- Порты FTP (`FTP_PORT`, пассивные `PASV_MIN_PORT`–`PASV_MAX_PORT`) и `SERVER_PORT` открыты на хосте для локальной подсети касс; наружу в интернет их не пробрасывать.
+- `--build` нужен при каждом обновлении: без него compose запустит старый образ.
+- `.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;`. Значения читает только compose.
+
+Проверка после запуска:
+
+```bash
+docker compose ps -a                                # migrate завершился с кодом 0, webhook-server running
+docker compose run --rm migrate ./migrate version   # 6, без "dirty"
+curl http://localhost:8080/api/health               # 200 и "status": "healthy"
+```
+
+При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Уже `completed` дата повторно не запрашивается. День без продаж (полный ответ из одной шапки) закрывается как `completed`: в отчёте `files_empty`, статус папки `empty`, в логе `response_empty_day`. Обрезанный или нестабильный ответ — ошибка, дата повторяется. `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки (загрузка пустого дня тоже считается), и 503 `unknown`, если проверить не удалось: это алерт для Uptime Kuma.
+
+### Необязательно
+
+Эти шаги не нужны для запуска на остановленном проде. Они пригодятся, когда сервис работает и данные критичны.
+
+- **Предстартовая проверка env:** `docker compose config -q` падает, если не задан обязательный пароль; `docker compose config | grep 'KASSA_STRUCTURE:'` показывает все кассы.
+- **Релиз тегом:** вместо `git pull` можно выкатывать аннотированный тег `vX.Y.Z` на коммите `main` с зелёным CI: `git fetch --tags && git checkout vX.Y.Z`, дальше те же команды.
+- **Откат.** Сначала схема, потом код. `N` — число новых миграций, `OLD` — версия до обновления:
+
+  ```bash
+  docker compose stop webhook-server
+  docker compose run --rm migrate ./migrate step -N    # текущим образом: старый не знает новых версий
+  docker compose run --rm migrate ./migrate version    # OLD и без "dirty", иначе не продолжать
+  git checkout <предыдущий коммит или тег> && docker compose up -d --build
+  ```
+
+  Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными.
+- **Перезагрузка истории** (спека в PR #24, §3; рекомендуется один раз после первого запуска). Старый релиз мог закрыть дату как `completed`, удалив строки при перезаливке (с PR #19, `614cf9a`, апрель 2026) или загрузив под ней чужую дату. `sweep` такие даты не повторяет, поэтому период ставится вручную:
+  1. Период — от выката PR #19 до остановки прода. Заранее проверить, сколько дней ответы хранят кассы: восстановится только это.
+  2. Один раз сбросить состояние файлов за период, иначе быстрый путь по хешу пропустит файл, совпавший со старым: `DELETE FROM etl_file_load_state WHERE requested_date >= '<дата выката PR #19>';`
+  3. Реестр `etl_operation_runs` не чистить: ручной `/api/load` запускается всегда, старый `completed` его не блокирует, а история запусков остаётся.
+  4. Ставить даты по одной через `/api/load`, от новых к старым, следующую — после завершения предыдущей (`/api/queue/status`).
+  5. Проверить: у каждой даты последняя операция в `etl_operation_runs` — `completed`. `partial`/`failed` разобрать по `error_breakdown` в отчёте (`response_date_mismatch`, `response_not_stable`, `file_quarantined`). Дата с `files_empty` — день без продаж, это норма.
+
+### CI
+
+CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код. Раннер исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors**. Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR. Postgres-сервис CI публикует на время джобы случайный порт (пароль `test_password`); снаружи его закрывает фаервол хоста. У раннера нет сетевого доступа к прод-БД и FTP.
 
 ---
 
 ## 🐳 Docker Compose (Рекомендуется)
 
-### Быстрый старт
-
-```bash
-# 1. Клонировать репозиторий
-git clone <repo-url>
-cd etl
-
-# 2. Настроить окружение
-cp env.example .env
-nano .env  # Установить пароли и хосты
-
-# 3. Запустить сервисы
-docker-compose up -d
-
-# 4. Проверить здоровье
-curl http://localhost:$SERVER_PORT/api/health
-```
+Запуск и обновление — в разделе [Запуск и обновление](#-запуск-и-обновление).
 
 ### Структура сервисов
 
@@ -67,28 +97,7 @@ PostgreSQL внешний и не входит в compose-стек.
 
 ### Production конфигурация
 
-**Используйте существующий `docker-compose.prod.yml`:**
-
-Он уже лежит в корне репозитория и переопределяет уровни логирования, лимиты памяти и публикацию портов для production.
-
-**Запуск:**
-
-```bash
-docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-```
-
-### Обновление версии
-
-```bash
-# 1. Загрузить новую версию
-docker-compose pull
-
-# 2. Пересоздать контейнеры
-docker-compose up -d
-
-# 3. Проверить логи
-docker-compose logs -f webhook-server
-```
+`docker-compose.prod.yml` переопределяет уровни логирования, лимиты памяти и `WAIT_DELAY_MINUTES`. Его подключает `COMPOSE_FILE` из `.env`, отдельный `-f` не нужен.
 
 ---
 
@@ -206,6 +215,17 @@ sudo journalctl -u frontol-webhook -f
 ---
 
 ## 🔄 Автоматизация
+
+### Рекомендуется: встроенный планировщик
+
+Задайте в окружении webhook-server:
+
+```bash
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
+```
+
+Сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Подробности в [CONFIGURATION.md](../CONFIGURATION.md). Варианты ниже нужны, только если планировщик выключен.
 
 ### Вариант 1: Cron (для webhook-based запуска)
 
@@ -523,11 +543,9 @@ DB_SSLMODE=require
 
 ### 5. Регулярные обновления
 
-```bash
-# Обновление Docker образов
-docker-compose pull
-docker-compose up -d
+Новые версии приложения — по процедуре из раздела [Запуск и обновление](#-запуск-и-обновление). Базовые образы обновляются вместе с ней (`docker compose up -d --build`).
 
+```bash
 # Обновление системных пакетов
 sudo apt update && sudo apt upgrade -y
 ```

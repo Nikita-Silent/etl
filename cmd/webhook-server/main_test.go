@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "api", "openapi.yaml")); err == nil {
 			return dir
 		}
@@ -115,6 +116,24 @@ func TestWebhookHandler_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestWebhookHandler_BodyTooLarge(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	body := `{"date":"2024-01-01","pad":"` + strings.Repeat("x", maxLoadRequestBodyBytes) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+	if size := s.queueManager.GetOrCreateQueue(OperationTypeLoad).Size(); size != 0 {
+		t.Fatalf("expected nothing enqueued, got %d", size)
+	}
+}
+
 func TestWebhookHandler_InvalidDate(t *testing.T) {
 	s := newTestServer(t, "token")
 	mux := newTestMux(s)
@@ -142,7 +161,7 @@ func TestWebhookHandler_Queued(t *testing.T) {
 		t.Fatalf("expected 202, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -195,7 +214,7 @@ func TestQueueStatusHandler_OK(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -340,7 +359,7 @@ func TestQueueStatusHandler_ShuttingDownFlag(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -372,7 +391,7 @@ func TestStopDrainsLoadQueue(t *testing.T) {
 	queue := s.queueManager.GetOrCreateQueue(OperationTypeLoad)
 	queue.workerStarted = false
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := s.enqueue(&QueueItem{
 			RequestID:     "req-stop-" + time.Now().Format("150405.000000000"),
 			Date:          "2024-12-01",
@@ -426,7 +445,7 @@ func TestRunETLPipelineTimeoutDoesNotReleaseQueueEarly(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 
@@ -457,7 +476,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 		statuses []string
 	)
 	reportServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var report WebhookReport
 		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 			t.Fatalf("decode report: %v", err)
@@ -494,7 +513,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 
@@ -598,10 +617,104 @@ func TestWebhookHandler_DefaultDate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if payload.Date == "" {
-		t.Fatalf("expected date to be set")
+	if want := time.Now().AddDate(0, 0, -1).Format("2006-01-02"); payload.Date != want {
+		t.Fatalf("default date = %q, want yesterday %q", payload.Date, want)
 	}
-	if _, err := time.Parse("2006-01-02", payload.Date); err != nil {
-		t.Fatalf("expected YYYY-MM-DD date, got %s", payload.Date)
+}
+
+func TestWebhookHandler_RejectsToday(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(`{"date":"`+time.Now().Format("2006-01-02")+`"}`))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for today, got %d", rec.Code)
+	}
+}
+
+func TestCheckAuthConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     models.Config
+		wantErr bool
+	}{
+		{name: "token configured", cfg: models.Config{WebhookBearerToken: "secret"}},
+		{name: "explicitly disabled", cfg: models.Config{WebhookAuthDisabled: true}},
+		{name: "empty token without opt-out", cfg: models.Config{}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkAuthConfig(&tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkAuthConfig() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadStale(t *testing.T) {
+	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	ago := func(h int) *time.Time { t := now.Add(-time.Duration(h) * time.Hour); return &t }
+	for _, tc := range []struct {
+		name    string
+		started time.Time
+		last    *time.Time
+		want    bool
+	}{
+		{name: "completed 25h ago", started: *ago(100), last: ago(25), want: false},
+		{name: "completed 27h ago", started: *ago(100), last: ago(27), want: true},
+		{name: "fresh process, empty history", started: *ago(1), want: false},
+		{name: "old process, empty history", started: *ago(27), want: true},
+		{name: "fresh process, old load", started: *ago(1), last: ago(200), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadStale(now, tc.started, tc.last); got != tc.want {
+				t.Fatalf("loadStale() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Ошибка проверки свежести даёт 503 и статус unknown, текст ошибки наружу не уходит.
+func TestHealthHandler_LastLoadCheckErrorIsUnknownWithoutDetails(t *testing.T) {
+	s := newTestServer(t, "")
+	orig := lastCompletedLoadFunc
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		return nil, errors.New(`permission denied for table etl_operation_runs host=secret-db`)
+	}
+	t.Cleanup(func() { lastCompletedLoadFunc = orig })
+
+	rec := httptest.NewRecorder()
+	s.healthHandler(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"last_load":{"status":"unknown"}`) || strings.Contains(body, "secret-db") || strings.Contains(body, "etl_operation_runs") {
+		t.Fatalf("body = %s, want last_load unknown without error text", body)
+	}
+}
+
+// Зависший запрос свежести (БД недоступна по сети) обрывается по таймауту и даёт unknown.
+func TestHealthHandler_LastLoadCheckHangsIsUnknown(t *testing.T) {
+	s := newTestServer(t, "")
+	origFn, origTimeout := lastCompletedLoadFunc, lastLoadCheckTimeout
+	lastLoadCheckTimeout = 50 * time.Millisecond
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { lastCompletedLoadFunc, lastLoadCheckTimeout = origFn, origTimeout })
+
+	rec := httptest.NewRecorder()
+	s.healthHandler(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"last_load":{"status":"unknown"}`) {
+		t.Fatalf("status = %d, body = %s, want 503 with last_load unknown", rec.Code, rec.Body.String())
 	}
 }

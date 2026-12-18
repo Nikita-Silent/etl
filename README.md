@@ -3,7 +3,7 @@
 [![CI](https://github.com/Nikita-Silent/etl/workflows/CI/badge.svg)](https://github.com/Nikita-Silent/etl/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/user/go-frontol-loader)](https://goreportcard.com/report/github.com/Nikita-Silent/etl)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Go Version](https://img.shields.io/badge/Go-1.24-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-1.27-blue)](https://go.dev/)
 
 ETL pipeline for processing Frontol 6 export files and loading them into PostgreSQL.
 
@@ -29,17 +29,22 @@ ETL pipeline for processing Frontol 6 export files and loading them into Postgre
 ## 🚀 Quick Start (Docker)
 
 ```bash
-# 1. Setup env
+# 1. Code from main
+git pull
+
+# 2. Setup env (first run only): fill DB_*, FTP_*, KASSA_STRUCTURE,
+#    WEBHOOK_BEARER_TOKEN, SCHEDULE_TIME, TZ
 cp env.example .env
 
-# 2. Start services (migrations run automatically)
-docker compose up -d
+# 3. Build and start (migrations run automatically before the services)
+docker compose up -d --build
 
-# 3. Health check
-curl http://localhost:${SERVER_PORT}/api/health
+# Health check
+curl http://localhost:8080/api/health
 
-# 4. Trigger ETL
-curl -X POST http://localhost:${SERVER_PORT}/api/load \
+# Trigger ETL manually (any past date; the scheduler loads yesterday itself)
+curl -X POST http://localhost:8080/api/load \
+  -H "Authorization: Bearer <WEBHOOK_BEARER_TOKEN>" \
   -H 'Content-Type: application/json' \
   -d '{"date": "2024-12-18"}'
 ```

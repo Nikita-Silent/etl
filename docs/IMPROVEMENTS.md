@@ -25,10 +25,8 @@ These improvement themes were already implemented in `etl-aas` / `etl-wfp` and s
 
 ### Active Follow-Up Tasks In `bd`
 
-- `etl-wfp.5` - add Loki-friendly ETL and webhook operational logging
 - `etl-wfp.6` - evaluate COPY-based bulk loading for `tx_*` tables
 - `etl-wfp.7` - unify timeout management across webhook, FTP, and ETL stages
-- `etl-wfp.8` - add Loki-friendly webhook audit and security logging
 
 ### Kept As Long-Term Ideas
 

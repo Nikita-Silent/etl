@@ -1,6 +1,7 @@
 package ftp
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -104,37 +105,20 @@ func (c *Client) DownloadFile(remotePath, localPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to retrieve file %s: %w", remotePath, err)
 	}
-	defer func() {
-		if err := resp.Close(); err != nil {
-			slog.Warn("Failed to close FTP response",
-				"error", err.Error(),
-				"event", "ftp_response_close_error",
-			)
-		}
-	}()
 
-	// Create local file
 	// #nosec G304 -- localPath is controlled by configuration.
 	localFile, err := os.Create(localPath)
 	if err != nil {
+		_ = resp.Close()
 		return fmt.Errorf("failed to create local file: %w", err)
 	}
-	defer func() {
-		if err := localFile.Close(); err != nil {
-			// #nosec G706 -- local file path is logged for filesystem troubleshooting only.
-			slog.Warn("Failed to close local file",
-				"error", err.Error(),
-				"event", "ftp_local_file_close_error",
-			)
-		}
-	}()
 
-	// Copy data
-	_, err = io.Copy(localFile, resp)
-	if err != nil {
-		return fmt.Errorf("failed to copy file data: %w", err)
+	// resp.Close() читает итоговый ответ сервера: без 226 файл мог прийти не целиком.
+	_, copyErr := io.Copy(localFile, resp)
+	if err := errors.Join(copyErr, resp.Close(), localFile.Close()); err != nil {
+		_ = os.Remove(localPath)
+		return fmt.Errorf("failed to download %s: %w", remotePath, err)
 	}
-
 	return nil
 }
 
@@ -299,7 +283,8 @@ func (c *Client) UploadFile(localPath, remotePath string) error {
 	return nil
 }
 
-// CreateRequestFile creates a request.txt file with specified date range
+// CreateRequestFile creates a unique local request file with specified date range;
+// it is uploaded to FTP as request.txt
 func CreateRequestFile(localDir string, date string) (string, error) {
 	// Parse the date string (expected format: YYYY-MM-DD)
 	var requestDate string
@@ -318,16 +303,20 @@ func CreateRequestFile(localDir string, date string) (string, error) {
 	// Create request content
 	requestContent := fmt.Sprintf("$$$TRANSACTIONSBYDATERANGE\n%s; %s", requestDate, requestDate)
 
-	// Create local file path
-	requestPath := filepath.Join(localDir, "request.txt")
-
-	// Create local directory if it doesn't exist
 	if err := os.MkdirAll(localDir, 0750); err != nil {
 		return "", fmt.Errorf("failed to create local directory: %w", err)
 	}
 
-	// Write request file
-	if err := os.WriteFile(requestPath, []byte(requestContent), 0600); err != nil {
+	// Свой временный файл на каждый запрос: горутины папок, loader и webhook-server
+	// делят LOCAL_DIR и иначе перезаписывают и удаляют общий request.txt.
+	file, err := os.CreateTemp(localDir, "request-*.txt")
+	if err != nil {
+		return "", fmt.Errorf("failed to create request file: %w", err)
+	}
+	requestPath := file.Name()
+	_, writeErr := file.WriteString(requestContent)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(requestPath)
 		return "", fmt.Errorf("failed to write request file: %w", err)
 	}
 
@@ -653,21 +642,4 @@ func (c *Client) EnsureKassaFoldersExist() error {
 		"event", "ftp_folders_created",
 	)
 	return nil
-}
-
-// RetryOperation retries an operation with exponential backoff
-func RetryOperation(operation func() error, maxRetries int, delay time.Duration) error {
-	var lastErr error
-	for i := 0; i < maxRetries; i++ {
-		if err := operation(); err != nil {
-			lastErr = err
-			if i < maxRetries-1 {
-				time.Sleep(delay * time.Duration(i+1))
-				continue
-			}
-		} else {
-			return nil
-		}
-	}
-	return fmt.Errorf("operation failed after %d retries: %w", maxRetries, lastErr)
 }

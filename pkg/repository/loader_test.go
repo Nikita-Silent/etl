@@ -17,6 +17,8 @@ type fakeTx struct {
 	commitCalls   int
 	rollbackCalls int
 	execSQL       []string
+	querySQL      []string
+	collision     string // таблица, в которой проверка даты находит чужую строку
 }
 
 func (f *fakeTx) Begin(ctx context.Context) (pgx.Tx, error) { return f, nil }
@@ -43,12 +45,18 @@ func (f *fakeTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn
 func (f *fakeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return nil, nil
 }
-func (f *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row { return nil }
-func (f *fakeTx) Conn() *pgx.Conn                                               { return nil }
+func (f *fakeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	f.querySQL = append(f.querySQL, sql)
+	if f.collision != "" && strings.Contains(sql, f.collision) {
+		return fakeRow{id: 2, date: "2024-11-30"}
+	}
+	return fakeRow{err: pgx.ErrNoRows}
+}
+func (f *fakeTx) Conn() *pgx.Conn { return nil }
 
 type loaderDBMock struct {
 	beginTxFunc     func(ctx context.Context) (pgx.Tx, error)
-	loadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error
+	loadTxTableFunc func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error
 }
 
 func (m *loaderDBMock) BeginTx(ctx context.Context) (pgx.Tx, error) {
@@ -57,15 +65,19 @@ func (m *loaderDBMock) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	}
 	return &fakeTx{}, nil
 }
-func (m *loaderDBMock) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+func (m *loaderDBMock) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return nil, nil
 }
-func (m *loaderDBMock) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+func (m *loaderDBMock) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return nil
 }
-func (m *loaderDBMock) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+func (m *loaderDBMock) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (m *loaderDBMock) LoadTxTable(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 	if m.loadTxTableFunc != nil {
-		return m.loadTxTableFunc(ctx, tx, tableName, data)
+		return m.loadTxTableFunc(ctx, tx, tableName, rows)
 	}
 	return nil
 }
@@ -139,187 +151,10 @@ func (e *testError) Error() string {
 	return e.msg
 }
 
-// TestGetTransactionCount tests transaction counting.
-func TestGetTransactionCount(t *testing.T) {
-	loader := &Loader{db: nil}
-
-	tests := []struct {
-		name         string
-		transactions map[string]interface{}
-		expected     int
-	}{
-		{
-			name:         "empty transactions",
-			transactions: map[string]interface{}{},
-			expected:     0,
-		},
-		{
-			name: "single transaction type",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}, {TransactionIDUnique: 2}},
-			},
-			expected: 2,
-		},
-		{
-			name: "multiple transaction types",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
-				"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}, {TransactionIDUnique: 11}},
-				"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
-			},
-			expected: 4,
-		},
-		{
-			name: "unknown type (counted as slice)",
-			transactions: map[string]interface{}{
-				"unknown_type": []string{"test"},
-			},
-			expected: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := loader.GetTransactionCount(tt.transactions)
-			if result != tt.expected {
-				t.Errorf("GetTransactionCount() = %d, want %d", result, tt.expected)
-			}
-		})
-	}
-}
-
-// TestGetTransactionDetails tests transaction details extraction.
-func TestGetTransactionDetails(t *testing.T) {
-	loader := &Loader{db: nil}
-
-	tests := []struct {
-		name         string
-		transactions map[string]interface{}
-		expectedLen  int
-		expectedSum  int
-	}{
-		{
-			name:         "empty transactions",
-			transactions: map[string]interface{}{},
-			expectedLen:  0,
-			expectedSum:  0,
-		},
-		{
-			name: "single transaction type",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}, {TransactionIDUnique: 2}},
-			},
-			expectedLen: 1,
-			expectedSum: 2,
-		},
-		{
-			name: "multiple transaction types",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
-				"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 10}, {TransactionIDUnique: 11}},
-				"tx_document_open_42":       []models.TxDocumentOpen42{{TransactionIDUnique: 20}},
-			},
-			expectedLen: 3,
-			expectedSum: 4,
-		},
-		{
-			name: "empty transaction type (ignored)",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
-			},
-			expectedLen: 0,
-			expectedSum: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := loader.GetTransactionDetails(tt.transactions)
-			if len(result) != tt.expectedLen {
-				t.Errorf("GetTransactionDetails() length = %d, want %d", len(result), tt.expectedLen)
-			}
-
-			sum := 0
-			for _, detail := range result {
-				if count, ok := detail["count"].(int); ok {
-					sum += count
-				}
-			}
-			if sum != tt.expectedSum {
-				t.Errorf("GetTransactionDetails() total count = %d, want %d", sum, tt.expectedSum)
-			}
-		})
-	}
-}
-
-func TestGetTransactionDetailsSortedByTableName(t *testing.T) {
-	loader := &Loader{db: nil}
-	transactions := map[string]interface{}{
-		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
-		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
-	}
-
-	details := loader.GetTransactionDetails(transactions)
-	gotOrder := []string{
-		details[0]["table_name"].(string),
-		details[1]["table_name"].(string),
-		details[2]["table_name"].(string),
-	}
-	wantOrder := []string{"tx_bonus_accrual_9", "tx_item_registration_1_11", "tx_special_price_3"}
-	for i := range wantOrder {
-		if gotOrder[i] != wantOrder[i] {
-			t.Fatalf("GetTransactionDetails() order = %v, want %v", gotOrder, wantOrder)
-		}
-	}
-}
-
-// TestGetTransactionCountEdgeCases tests edge cases for GetTransactionCount.
-func TestGetTransactionCountEdgeCases(t *testing.T) {
-	loader := &Loader{db: nil}
-
-	tests := []struct {
-		name         string
-		transactions map[string]interface{}
-		expected     int
-	}{
-		{
-			name: "empty slice",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
-			},
-			expected: 0,
-		},
-		{
-			name: "nil slice",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11(nil),
-			},
-			expected: 0,
-		},
-		{
-			name: "large slice",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": make([]models.TxItemRegistration1_11, 10000),
-			},
-			expected: 10000,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := loader.GetTransactionCount(tt.transactions)
-			if result != tt.expected {
-				t.Errorf("GetTransactionCount() = %d, want %d", result, tt.expected)
-			}
-		})
-	}
-}
-
 func TestToInt64(t *testing.T) {
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   int64
 		wantOK bool
 	}{
@@ -347,7 +182,7 @@ func TestToInt64(t *testing.T) {
 func TestToFloat64(t *testing.T) {
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   float64
 		wantOK bool
 	}{
@@ -376,7 +211,7 @@ func TestToTime(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		input  interface{}
+		input  any
 		want   time.Time
 		wantOK bool
 	}{
@@ -408,7 +243,7 @@ func TestFormatTxValue(t *testing.T) {
 	tests := []struct {
 		name string
 		kind models.TxColumnKind
-		val  interface{}
+		val  any
 		want string
 	}{
 		{name: "nil_value", kind: models.TxColumnString, val: nil, want: ""},
@@ -437,50 +272,6 @@ func TestFormatTxValue(t *testing.T) {
 	}
 }
 
-func TestSliceLen(t *testing.T) {
-	var nilSlice []int
-
-	tests := []struct {
-		name string
-		val  interface{}
-		want int
-	}{
-		{name: "nil_interface", val: nil, want: 0},
-		{name: "nil_slice", val: nilSlice, want: 0},
-		{name: "empty_slice", val: []string{}, want: 0},
-		{name: "slice_values", val: []int{1, 2, 3}, want: 3},
-		{name: "not_slice", val: 10, want: -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := sliceLen(tt.val); got != tt.want {
-				t.Fatalf("sliceLen() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestOrderedTransactionTables(t *testing.T) {
-	transactions := map[string]interface{}{
-		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
-		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
-		"unknown":                   42,
-	}
-
-	got := orderedTransactionTables(transactions)
-	want := []string{"tx_bonus_accrual_9", "tx_special_price_3", "unknown"}
-	if len(got) != len(want) {
-		t.Fatalf("orderedTransactionTables() = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("orderedTransactionTables() = %v, want %v", got, want)
-		}
-	}
-}
-
 func TestRetryPolicyBackoffCapsAtMax(t *testing.T) {
 	policy := retryPolicy{initialBackoff: 100 * time.Millisecond, maxBackoff: 250 * time.Millisecond}
 	if got := policy.retryBackoff(0); got != 100*time.Millisecond {
@@ -501,17 +292,17 @@ func TestLoadFileDataLoadsTablesInDeterministicOrder(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return tx, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 			order = append(order, tableName)
 			return nil
 		},
 	})
 	loader.policy = retryPolicy{maxRetries: 1, initialBackoff: 0, maxBackoff: 0}
 
-	transactions := map[string]interface{}{
-		"tx_special_price_3":        []models.TxSpecialPrice3{{TransactionIDUnique: 10}},
-		"tx_bonus_accrual_9":        []models.TxBonusAccrual9{{TransactionIDUnique: 20}},
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
+	transactions := models.ParsedTransactions{
+		"tx_special_price_3":        {models.TxSpecialPrice3{TransactionIDUnique: 10}},
+		"tx_bonus_accrual_9":        {models.TxBonusAccrual9{TransactionIDUnique: 20}},
+		"tx_item_registration_1_11": {models.TxItemRegistration1_11{TransactionIDUnique: 1}},
 	}
 
 	if err := loader.LoadFileData(context.Background(), transactions); err != nil {
@@ -534,7 +325,7 @@ func TestLoadFileDataRetriesRetryableErrors(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return &fakeTx{}, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 			attempts++
 			if attempts == 1 {
 				return &pgconn.PgError{Code: "40001"}
@@ -544,8 +335,8 @@ func TestLoadFileDataRetriesRetryableErrors(t *testing.T) {
 	})
 	loader.policy = retryPolicy{maxRetries: 2, initialBackoff: 0, maxBackoff: 0}
 
-	err := loader.LoadFileData(context.Background(), map[string]interface{}{
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
+	err := loader.LoadFileData(context.Background(), models.ParsedTransactions{
+		"tx_item_registration_1_11": {models.TxItemRegistration1_11{TransactionIDUnique: 1}},
 	})
 	if err != nil {
 		t.Fatalf("LoadFileData() unexpected error: %v", err)
@@ -561,15 +352,15 @@ func TestLoadFileDataStopsOnNonRetryableErrors(t *testing.T) {
 		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
 			return &fakeTx{}, nil
 		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
 			attempts++
 			return errors.New("constraint violation")
 		},
 	})
 	loader.policy = retryPolicy{maxRetries: 3, initialBackoff: 0, maxBackoff: 0}
 
-	err := loader.LoadFileData(context.Background(), map[string]interface{}{
-		"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
+	err := loader.LoadFileData(context.Background(), models.ParsedTransactions{
+		"tx_item_registration_1_11": {models.TxItemRegistration1_11{TransactionIDUnique: 1}},
 	})
 	if err == nil {
 		t.Fatal("LoadFileData() expected error, got nil")
@@ -579,81 +370,75 @@ func TestLoadFileDataStopsOnNonRetryableErrors(t *testing.T) {
 	}
 }
 
-func TestLoadFileDataWithReconcileDeletesStaleRowsDeterministically(t *testing.T) {
-	loadOrder := make([]string, 0, 2)
+type fakeRow struct {
+	id   int64
+	date string
+	err  error
+}
+
+func (r fakeRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*int64) = r.id
+	*dest[1].(*string) = r.date
+	return nil
+}
+
+func TestLoadFileDataWithStateNeverDeletes(t *testing.T) {
 	tx := &fakeTx{}
-	loader := newLoaderWithDB(&loaderDBMock{
-		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) {
-			return tx, nil
-		},
-		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, data interface{}) error {
-			loadOrder = append(loadOrder, tableName)
-			return nil
-		},
-	})
-	loader.policy = retryPolicy{maxRetries: 1, initialBackoff: 0, maxBackoff: 0}
+	loader := newLoaderWithDB(&loaderDBMock{beginTxFunc: func(ctx context.Context) (pgx.Tx, error) { return tx, nil }})
+	loader.policy = retryPolicy{maxRetries: 1}
+	transactions := models.ParsedTransactions{
+		"tx_special_price_3": {models.TxSpecialPrice3{TransactionIDUnique: 11}},
+		"tx_bonus_accrual_9": {models.TxBonusAccrual9{TransactionIDUnique: 21}},
+	}
+	state := &models.FileLoadState{LogicalKey: "/response/P13/response.txt|2024-12-01", SourceFolder: "P13/P13", RequestedDate: "2024-12-01"}
 
-	staleManifest := map[string][]int64{
-		"tx_special_price_3":        {10},
-		"tx_bonus_accrual_9":        {20},
-		"tx_item_registration_1_11": {},
+	if err := loader.LoadFileDataWithState(context.Background(), state, transactions); err != nil {
+		t.Fatalf("LoadFileDataWithState() unexpected error: %v", err)
 	}
-	transactions := map[string]interface{}{
-		"tx_special_price_3": []models.TxSpecialPrice3{{TransactionIDUnique: 11}},
-		"tx_bonus_accrual_9": []models.TxBonusAccrual9{{TransactionIDUnique: 21}},
+	if len(tx.querySQL) != 2 || !strings.Contains(tx.querySQL[0], "tx_bonus_accrual_9") || !strings.Contains(tx.querySQL[1], "tx_special_price_3") {
+		t.Fatalf("collision checks = %v, want one per table in order", tx.querySQL)
 	}
-
-	if err := loader.LoadFileDataWithReconcile(context.Background(), &models.FileLoadState{LogicalKey: "/response/P13/response.txt|2024-12-01", SourceFolder: "P13/P13"}, staleManifest, transactions); err != nil {
-		t.Fatalf("LoadFileDataWithReconcile() unexpected error: %v", err)
+	if len(tx.execSQL) != 1 || !strings.Contains(tx.execSQL[0], "etl_file_load_state") {
+		t.Fatalf("Exec() = %v, want only etl_file_load_state upsert", tx.execSQL)
 	}
-	if len(tx.execSQL) != 3 {
-		t.Fatalf("Exec() calls = %d, want 3", len(tx.execSQL))
-	}
-	if !strings.Contains(tx.execSQL[0], "tx_bonus_accrual_9") || !strings.Contains(tx.execSQL[1], "tx_special_price_3") {
-		t.Fatalf("Exec() order = %v, want bonus then special", tx.execSQL)
-	}
-	if !strings.Contains(tx.execSQL[2], "etl_file_load_state") {
-		t.Fatalf("Exec() final statement = %q, want etl_file_load_state upsert", tx.execSQL[2])
-	}
-	wantLoadOrder := []string{"tx_bonus_accrual_9", "tx_special_price_3"}
-	for i := range wantLoadOrder {
-		if loadOrder[i] != wantLoadOrder[i] {
-			t.Fatalf("load order = %v, want %v", loadOrder, wantLoadOrder)
-		}
+	if tx.commitCalls != 1 {
+		t.Fatalf("commit calls = %d, want 1", tx.commitCalls)
 	}
 }
 
-// TestGetTransactionDetailsEdgeCases tests edge cases for GetTransactionDetails.
-func TestGetTransactionDetailsEdgeCases(t *testing.T) {
-	loader := &Loader{db: nil}
+func TestLoadFileDataWithStateRejectsDateCollision(t *testing.T) {
+	tx := &fakeTx{collision: "tx_special_price_3"}
+	loads := 0
+	loader := newLoaderWithDB(&loaderDBMock{
+		beginTxFunc: func(ctx context.Context) (pgx.Tx, error) { return tx, nil },
+		loadTxTableFunc: func(ctx context.Context, tx pgx.Tx, tableName string, rows []models.TxRow) error {
+			loads++
+			return nil
+		},
+	})
+	loader.policy = retryPolicy{maxRetries: 3}
+	transactions := models.ParsedTransactions{"tx_special_price_3": {models.TxSpecialPrice3{TransactionIDUnique: 2}}}
+	state := &models.FileLoadState{SourceFolder: "P13/P13", RequestedDate: "2024-12-01"}
 
-	tests := []struct {
-		name         string
-		transactions map[string]interface{}
-		expectedLen  int
-	}{
-		{
-			name: "empty slice",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{},
-			},
-			expectedLen: 0,
-		},
-		{
-			name: "single type with data",
-			transactions: map[string]interface{}{
-				"tx_item_registration_1_11": []models.TxItemRegistration1_11{{TransactionIDUnique: 1}},
-			},
-			expectedLen: 1,
-		},
+	err := loader.LoadFileDataWithState(context.Background(), state, transactions)
+	if !errors.Is(err, ErrTxIDDateCollision) {
+		t.Fatalf("LoadFileDataWithState() err = %v, want ErrTxIDDateCollision", err)
 	}
+	if loads != 0 || tx.commitCalls != 0 || len(tx.querySQL) != 1 {
+		t.Fatalf("loads = %d, commits = %d, checks = %d; want no load, no commit, no retry", loads, tx.commitCalls, len(tx.querySQL))
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := loader.GetTransactionDetails(tt.transactions)
-			if len(result) != tt.expectedLen {
-				t.Errorf("GetTransactionDetails() length = %d, want %d", len(result), tt.expectedLen)
-			}
-		})
+func newLoaderWithDB(database loaderDB) *Loader {
+	return &Loader{
+		db: database,
+		policy: retryPolicy{
+			maxRetries:     defaultMaxLoadRetries,
+			initialBackoff: defaultInitialRetryBackoff,
+			maxBackoff:     defaultMaxRetryBackoff,
+		},
 	}
 }

@@ -46,7 +46,7 @@ Content-Type: application/json
 Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установлен
 
 {
-  "date": "2024-12-18"  # Опционально, по умолчанию сегодня
+  "date": "2024-12-18"  # Опционально, по умолчанию вчера; сегодняшняя дата и будущие дают 400
 }
 ```
 
@@ -80,7 +80,7 @@ Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установл�
 **Примеры:**
 
 ```bash
-# ETL для сегодняшней даты
+# ETL для вчерашней даты (сегодняшнюю грузить нельзя: смена не закрыта)
 curl -X POST http://localhost:$SERVER_PORT/api/load \
   -H 'Content-Type: application/json' \
   -d '{}'
@@ -113,6 +113,7 @@ Host: localhost:$SERVER_PORT
 ```json
 {
   "status": "healthy",
+  "last_completed_load": "2024-12-18T06:34:10Z",
   "timestamp": "2024-12-18T12:00:00Z",
   "service": "frontol-etl-webhook",
   "checks": {
@@ -123,6 +124,9 @@ Host: localhost:$SERVER_PORT
     "ftp": {
       "status": "healthy",
       "latency_ms": 8
+    },
+    "last_load": {
+      "status": "healthy"
     },
     "queues": {
       "load_queue_size": 0,
@@ -138,7 +142,7 @@ Host: localhost:$SERVER_PORT
 
 **Response Codes:**
 - `200 OK` - сервер и его зависимости healthy
-- `503 Service Unavailable` - хотя бы одна из зависимостей (`database` или `ftp`) unhealthy, общий статус будет `degraded`
+- `503 Service Unavailable` - хотя бы одна из зависимостей (`database` или `ftp`) unhealthy, общий статус будет `degraded`; или за последние 26 ч не было успешной загрузки (`load`/`cli_load` со статусом `completed`), общий статус `stale`; если свежесть не удалось проверить (ошибка запроса к реестру), общий статус `unknown`, детали только в журнале сервера. Пока процесс работает меньше 26 ч, отсчёт идёт от его старта. Этот ответ — алерт для Uptime Kuma: при выключенном `SCHEDULE_TIME` и без ручных загрузок он сработает через 26 ч. Docker не перезапускает контейнер в состоянии `unhealthy`.
 
 **Примеры:**
 
@@ -266,6 +270,7 @@ docker-compose logs webhook-server | grep "req_1234567890"
 - `error_breakdown`
 - `error_samples`
 - `files_recovered`
+- `files_empty` — ответы из одной шапки (день без продаж), дата закрыта; у такой папки в `kassa_details` статус `empty`
 - `kassa_details`
 
 ---
@@ -459,7 +464,7 @@ DB_SSLMODE=disable  # или require для production
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -492,6 +497,8 @@ WAIT_DELAY_MINUTES=1
 ## 📝 Примеры использования
 
 ### Сценарий 1: Автоматизированный ETL через cron
+
+> Для ежедневной загрузки за вчера проще включить встроенный планировщик (`SCHEDULE_TIME`, см. [CONFIGURATION.md](../CONFIGURATION.md)). Внешний cron нужен, только если он выключен.
 
 ```bash
 #!/bin/bash

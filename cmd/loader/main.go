@@ -26,7 +26,6 @@ func main() {
 		Output:  os.Stdout,
 		Backend: os.Getenv("LOG_BACKEND"),
 	})
-	defer func() { _ = defaultLogger.Close() }()
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Parse command line arguments
@@ -63,7 +62,6 @@ func main() {
 		Output:  os.Stdout,
 		Backend: cfg.LogBackend,
 	})
-	defer func() { _ = loggerInstance.Close() }()
 	operationID := logger.NewOperationID()
 	log := loggerInstance.WithComponent("loader").WithOperationID(operationID)
 	opStore := operations.NewStore(cfg, loggerInstance)

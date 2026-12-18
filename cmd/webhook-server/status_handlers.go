@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -11,6 +12,32 @@ import (
 	"github.com/user/go-frontol-loader/pkg/repository"
 )
 
+// loadStaleAfter — без успешной загрузки дольше этого /api/health отвечает 503
+// (алерт Uptime Kuma). Ежедневная загрузка плюс запас на её длительность.
+const loadStaleAfter = 26 * time.Hour
+
+var lastLoadCheckTimeout = 5 * time.Second
+
+var (
+	processStartedAt      = time.Now()
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		if s.opStore == nil {
+			return nil, errors.New("operation registry is not configured")
+		}
+		return s.opStore.LastCompletedLoad(ctx)
+	}
+)
+
+// loadStale: последняя успешная загрузка старше loadStaleAfter. Пока процесс
+// моложе порога, отсчёт идёт от его старта: свежий деплой не даёт ложный алерт.
+func loadStale(now, started time.Time, lastCompleted *time.Time) bool {
+	since := started
+	if lastCompleted != nil && lastCompleted.After(since) {
+		since = *lastCompleted
+	}
+	return now.Sub(since) > loadStaleAfter
+}
+
 // healthHandler обрабатывает запросы к /api/health с проверкой зависимостей.
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -18,13 +45,12 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	startTime := time.Now()
-	checks := make(map[string]interface{})
+	checks := make(map[string]any)
 	overallStatus := "healthy"
 
-	dbStatus, dbLatency := s.checkDatabase(ctx)
-	checks["database"] = map[string]interface{}{
+	dbStatus, dbLatency := s.checkDatabase()
+	checks["database"] = map[string]any{
 		"status":     dbStatus,
 		"latency_ms": dbLatency.Milliseconds(),
 	}
@@ -32,8 +58,8 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
-	ftpStatus, ftpLatency := s.checkFTP(ctx)
-	checks["ftp"] = map[string]interface{}{
+	ftpStatus, ftpLatency := s.checkFTP()
+	checks["ftp"] = map[string]any{
 		"status":     ftpStatus,
 		"latency_ms": ftpLatency.Milliseconds(),
 	}
@@ -41,7 +67,26 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
-	checks["queues"] = map[string]interface{}{
+	// Свежесть, которую не удалось проверить, — тоже алерт: иначе Kuma не заметит
+	// отсутствие загрузок. Текст ошибки только в журнал, наружу — статус.
+	// Без своего таймаута запрос висит, пока БД недоступна по сети, и Kuma видит таймаут вместо 503.
+	lastLoadCtx, cancel := context.WithTimeout(r.Context(), lastLoadCheckTimeout)
+	lastCompleted, err := lastCompletedLoadFunc(lastLoadCtx, s)
+	cancel()
+	lastLoadStatus := "healthy"
+	switch {
+	case err != nil:
+		lastLoadStatus = "unknown"
+		s.logger.Warn("Failed to check last completed load for health",
+			"error", err.Error(),
+			"event", "health_last_load_check_failed",
+		)
+	case loadStale(time.Now(), processStartedAt, lastCompleted):
+		lastLoadStatus = "stale"
+	}
+	checks["last_load"] = map[string]any{"status": lastLoadStatus}
+
+	checks["queues"] = map[string]any{
 		"load_queue_size":     s.queueManager.GetQueueSize(OperationTypeLoad),
 		"download_queue_size": s.queueManager.GetQueueSize(OperationTypeDownload),
 		"total_queue_size":    s.queueManager.GetTotalSize(),
@@ -49,16 +94,20 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		"is_shutting_down":    s.stopping.Load(),
 	}
 
-	response := map[string]interface{}{
-		"status":           overallStatus,
-		"timestamp":        time.Now().Format(time.RFC3339),
-		"service":          "frontol-etl-webhook",
-		"checks":           checks,
-		"response_time_ms": time.Since(startTime).Milliseconds(),
+	if lastLoadStatus != "healthy" {
+		overallStatus = lastLoadStatus
+	}
+	response := map[string]any{
+		"status":              overallStatus,
+		"last_completed_load": lastCompleted,
+		"timestamp":           time.Now().Format(time.RFC3339),
+		"service":             "frontol-etl-webhook",
+		"checks":              checks,
+		"response_time_ms":    time.Since(startTime).Milliseconds(),
 	}
 
 	statusCode := http.StatusOK
-	if overallStatus == "degraded" {
+	if overallStatus != "healthy" {
 		statusCode = http.StatusServiceUnavailable
 	}
 
@@ -67,7 +116,7 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(response)
 }
 
-func (s *Server) checkDatabase(ctx context.Context) (string, time.Duration) {
+func (s *Server) checkDatabase() (string, time.Duration) {
 	start := time.Now()
 	database, err := db.NewPool(s.config)
 	if err != nil {
@@ -77,7 +126,7 @@ func (s *Server) checkDatabase(ctx context.Context) (string, time.Duration) {
 	return "healthy", time.Since(start)
 }
 
-func (s *Server) checkFTP(ctx context.Context) (string, time.Duration) {
+func (s *Server) checkFTP() (string, time.Duration) {
 	start := time.Now()
 	ftpClient, err := ftp.NewClient(s.config)
 	if err != nil {
@@ -108,7 +157,7 @@ func (s *Server) queueStatusHandler(w http.ResponseWriter, r *http.Request) {
 		"event", "queue_status_request",
 	)
 
-	response := map[string]interface{}{
+	response := map[string]any{
 		"queue_provider":      "memory",
 		"total_queue_size":    s.queueManager.GetTotalSize(),
 		"timestamp":           time.Now().Format(time.RFC3339),
@@ -168,7 +217,7 @@ func (s *Server) listKassasHandler(w http.ResponseWriter, r *http.Request) {
 		"event", "source_folders_retrieved",
 	)
 
-	response := map[string]interface{}{
+	response := map[string]any{
 		"source_folders": sourceFolders,
 		"count":          len(sourceFolders),
 	}
