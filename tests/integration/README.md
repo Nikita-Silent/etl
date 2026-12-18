@@ -59,6 +59,6 @@ docker compose -f docker-compose.test.yml down -v
 - `loader_test.go` - тесты Loader с реальной БД
 - `test_helpers.go` - вспомогательные функции для тестов
 
-## Test Framework
+## Окружение
 
-Более подробный обзор окружения и testcontainers см. в `tests/integration/framework/README.md`.
+БД берётся только из `TEST_DB_*` (по умолчанию `localhost:5433`, см. `docker-compose.test.yml`).

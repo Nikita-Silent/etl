@@ -211,12 +211,6 @@ restore-db:
 stats:
 	docker stats
 
-# Build and push to registry (requires REGISTRY variable)
-push:
-	docker-compose build
-	docker tag parcer_webhook-server $(REGISTRY)/frontol-etl:latest
-	docker push $(REGISTRY)/frontol-etl:latest
-
 # Run webhook server locally (for development)
 run-local:
 	go run ./cmd/webhook-server

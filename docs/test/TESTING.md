@@ -466,8 +466,7 @@ docker-compose -f docker-compose.test.yml up -d
 make test-integration-db
 ```
 
-> В rootless Docker проброшенные порты могут быть недоступны из песочницы/контейнера,
-> из-за чего тесты на testcontainers падают по таймауту. В CI (обычный Docker) это не проявляется.
+> Интеграционные тесты берут БД только из `TEST_DB_*` (по умолчанию `localhost:5433`), `DB_*` не читают.
 
 **Что тестируется:**
 - ✅ Подключение к PostgreSQL

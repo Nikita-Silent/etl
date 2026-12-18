@@ -10,7 +10,7 @@ import (
 )
 
 // getTestDBConfig returns database config for tests
-// Uses Docker container if available, otherwise falls back to environment variables
+// Only TEST_DB_* is read: schema-changing tests must never reach a real DB_* database.
 func getTestDBConfig() *models.Config {
 	// Default values for Docker test container
 	cfg := &models.Config{
@@ -20,15 +20,6 @@ func getTestDBConfig() *models.Config {
 		DBPassword: getEnvOrDefault("TEST_DB_PASSWORD", "test_password"),
 		DBName:     getEnvOrDefault("TEST_DB_NAME", "kassa_db_test"),
 		DBSSLMode:  "disable",
-	}
-
-	// If TEST_DB_HOST is not set, try to use standard DB_* variables
-	if cfg.DBHost == "localhost" && os.Getenv("DB_HOST") != "" {
-		cfg.DBHost = os.Getenv("DB_HOST")
-		cfg.DBPort = getEnvOrDefaultInt("DB_PORT", 5432)
-		cfg.DBUser = getEnvOrDefault("DB_USER", "frontol_user")
-		cfg.DBPassword = getEnvOrDefault("DB_PASSWORD", "")
-		cfg.DBName = getEnvOrDefault("DB_NAME", "kassa_db")
 	}
 
 	return cfg

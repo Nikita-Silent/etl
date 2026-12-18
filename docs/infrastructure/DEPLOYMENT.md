@@ -22,14 +22,19 @@ Frontol ETL может быть развернут в production несколь�
 
 ---
 
-## 🤖 CI/CD (Автосборка Docker)
+## 🏷 Релизы и выкат
 
-В репозитории настроена GitHub Actions сборка Docker-образа при каждом пуше.
-Публикация образа в GHCR выполняется только для `main`, `master` и тегов `v*`.
+Образы и бинарники никуда не публикуются. CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код.
 
-**Где смотреть:**
-- Workflow: `.github/workflows/docker.yml`
-- Registry: `ghcr.io/<owner>/<repo>`
+Релиз — аннотированный git-тег `vX.Y.Z` на коммите `main` с зелёным CI. Образ собирается на прод-машине из исходников тега:
+
+```bash
+DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+git fetch --tags && git checkout vX.Y.Z
+$DC build && $DC up -d   # migrate отрабатывает до старта сервисов
+```
+
+Откат: `git checkout` предыдущего тега и те же команды. Если новый релиз добавил миграции, сначала остановить `webhook-server` и откатить их текущим бинарём: `$DC run --rm migrate ./migrate step -N` (не `migrate down`: он откатывает все миграции).
 
 ---
 

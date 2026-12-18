@@ -9,7 +9,7 @@ on:
 jobs:
   checks:
     name: Lint, Vet, Unit Tests, Vulncheck
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, etl]
 
     steps:
       - name: Checkout code
@@ -33,7 +33,7 @@ jobs:
 
   integration:
     name: Integration Tests (PostgreSQL)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, etl]
 
     services:
       postgres:
@@ -43,7 +43,8 @@ jobs:
           POSTGRES_PASSWORD: test_password
           POSTGRES_DB: kassa_db_test
         ports:
-          - 5433:5432
+          # Случайный порт хоста: раннер делит машину с другими проектами.
+          - 5432
         options: >-
           --health-cmd "pg_isready -U frontol_user -d kassa_db_test"
           --health-interval 2s
@@ -52,7 +53,6 @@ jobs:
 
     env:
       TEST_DB_HOST: localhost
-      TEST_DB_PORT: "5433"
       TEST_DB_USER: frontol_user
       TEST_DB_PASSWORD: test_password
       TEST_DB_NAME: kassa_db_test
@@ -70,19 +70,21 @@ jobs:
       - name: Check migrations apply, roll back and re-apply
         env:
           DB_HOST: localhost
-          DB_PORT: "5433"
+          DB_PORT: ${{ job.services.postgres.ports['5432'] }}
           DB_USER: frontol_user
           DB_PASSWORD: test_password
           DB_NAME: migrate_check
           DB_SSLMODE: disable
         run: |
-          go build -o /tmp/migrate ./cmd/migrate
-          /tmp/migrate up
-          /tmp/migrate down
-          /tmp/migrate up
-          /tmp/migrate version
+          go build -o "$RUNNER_TEMP/migrate" ./cmd/migrate
+          "$RUNNER_TEMP/migrate" up
+          "$RUNNER_TEMP/migrate" down
+          "$RUNNER_TEMP/migrate" up
+          "$RUNNER_TEMP/migrate" version
 
       # Падает, если какой-либо интеграционный тест был пропущен.
-      # Тесты на testcontainers используют Docker раннера.
       - name: Run integration tests
+        env:
+          # job-контекст доступен только на уровне шага.
+          TEST_DB_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: make test-integration-db
