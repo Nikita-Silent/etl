@@ -109,7 +109,7 @@ paths:
                 value:
                   date: "2024-12-01"
               withoutDate:
-                summary: Без даты (текущая дата)
+                summary: Без даты (вчерашняя дата)
                 value: {}
       responses:
         '202':
@@ -137,6 +137,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '413':
+          description: Тело запроса больше 64 КБ
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "Request body too large"
         '503':
           description: Очередь переполнена
           content:
@@ -374,7 +381,7 @@ components:
         date:
           type: string
           format: date
-          description: Дата в формате YYYY-MM-DD. Если не указана, используется текущая дата.
+          description: Дата в формате YYYY-MM-DD. Если не указана, используется вчерашняя дата. Сегодняшняя и будущие даты дают 400.
           example: "2024-12-01"
       additionalProperties: false
 
@@ -564,6 +571,11 @@ components:
           type: string
           description: Уникальный идентификатор запроса, полученный при вызове /api/load
           example: "req_1703123456789"
+        trigger:
+          type: string
+          enum: [api, schedule]
+          description: Источник запуска — `POST /api/load` или встроенный ежедневный планировщик (`SCHEDULE_TIME`). Для запусков по расписанию `request_id` имеет вид `sched_<n>`.
+          example: "schedule"
         date:
           type: string
           format: date

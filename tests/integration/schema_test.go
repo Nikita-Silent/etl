@@ -1,5 +1,4 @@
 //go:build integration
-// +build integration
 
 package integration
 
@@ -11,13 +10,27 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/user/go-frontol-loader/pkg/db"
+	"github.com/user/go-frontol-loader/pkg/migrate"
 	"github.com/user/go-frontol-loader/pkg/models"
-	"github.com/user/go-frontol-loader/tests/integration/framework"
 )
 
 func TestDatabaseSchemaMatchesMigrations(t *testing.T) {
-	env := framework.SetupTestEnvironment(t)
-	ctx := env.GetContext()
+	cfg := getTestDBConfig()
+	migrator, err := migrate.NewMigrator(cfg)
+	if err != nil {
+		t.Fatalf("create migrator: %v", err)
+	}
+	if err := migrator.Up(); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	_ = migrator.Close()
+
+	pool, err := db.NewPool(cfg)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	ctx := context.Background()
 
 	tables := make([]string, 0, len(models.TxSchemas))
 	for table := range models.TxSchemas {
@@ -27,7 +40,7 @@ func TestDatabaseSchemaMatchesMigrations(t *testing.T) {
 
 	missing := make([]string, 0)
 	for _, table := range tables {
-		ok, err := hasConflictConstraint(ctx, env.Postgres.Pool, table)
+		ok, err := hasConflictConstraint(ctx, pool, table)
 		if err != nil {
 			t.Fatalf("Failed to check constraints for %s: %v", table, err)
 		}

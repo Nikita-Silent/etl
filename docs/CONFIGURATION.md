@@ -72,7 +72,7 @@ PUBLICHOST=ftp.example.com  # или внешний IP
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123  # изменить для production
+FTP_PASSWORD=ftp_password_change_me  # обязателен, дефолта нет
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -108,23 +108,14 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `BATCH_SIZE` | ❌ Нет | `1000` | Размер batch для загрузки в БД |
 | `MAX_RETRIES` | ❌ Нет | `3` | Максимум попыток при ошибках |
 | `RETRY_DELAY_SECONDS` | ❌ Нет | `5` | Задержка между попытками (сек) |
-| `WAIT_DELAY_MINUTES` | ❌ Нет | `1` | Задержка ожидания Frontol (мин) |
-| `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут DB load/reconcile стадии одного файла |
+| `WAIT_DELAY_MINUTES` | ❌ Нет | `5` | Максимальное ожидание ответа Frontol (мин); обработка начинается раньше, как только файл ответа перестал меняться. Если к сроку файл всё ещё меняется, папка получает `response_not_stable` и ответ не грузится. `0` — один опрос без ожидания |
+| `RESPONSE_POLL_INTERVAL_SECONDS` | ❌ Нет | `10` | Интервал опроса папки ответов; файл считается готовым, когда имена и размеры совпали в двух опросах подряд |
+| `PIPELINE_LOAD_TIMEOUT_MINUTES` | ❌ Нет | `60` | Таймаут загрузки одного файла в БД |
 | `CLI_RUN_TIMEOUT_MINUTES` | ❌ Нет | `30` | Внешний таймаут CLI entrypoints (`cmd/loader`, `cmd/loader-local`) |
 | `OPERATION_STALE_TIMEOUT_MINUTES` | ❌ Нет | `120` | Через сколько незавершенная ETL-операция считается stale и помечается abandoned при следующем запуске |
-| `WORKER_POOL_SIZE` | ❌ Нет | `10` | Размер worker pool для обработки файлов |
 | `LOG_LEVEL` | ❌ Нет | `info` | Уровень логирования |
 | `LOG_FORMAT` | ❌ Нет | `json` | Формат логов (`json`, `text`, `console`) |
 | `LOG_BACKEND` | ❌ Нет | `zerolog` | Бэкенд логирования (`zerolog`, `slog`) |
-| `LOG_SINK` | ❌ Нет | `stdout` | Куда писать логи (`stdout`, `loki`, `both`) |
-| `LOKI_URL` | ❌ Нет | - | HTTP endpoint Loki push API (`/loki/api/v1/push`) |
-| `LOKI_TENANT_ID` | ❌ Нет | - | Значение заголовка `X-Scope-OrgID` для multi-tenant Loki |
-| `LOKI_USERNAME` | ❌ Нет | - | Username для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_PASSWORD` | ❌ Нет | - | Password для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_BATCH_WAIT_MS` | ❌ Нет | `1000` | Максимальное время накопления log batch перед отправкой |
-| `LOKI_BATCH_SIZE` | ❌ Нет | `100` | Максимум log entries в одном push batch |
-| `LOKI_TIMEOUT_SECONDS` | ❌ Нет | `5` | HTTP timeout отправки batch в Loki |
-| `LOKI_LABELS` | ❌ Нет | `service=frontol-etl` | Статические labels в формате `key=value,key2=value2` |
 
 **Допустимые значения `LOG_LEVEL`:**
 - `debug` - Детальная информация для отладки
@@ -154,12 +145,15 @@ LOG_LEVEL=info
 | `WEBHOOK_TIMEOUT_MINUTES` | ❌ Нет | `0` | Таймаут отправки webhook отчета (`0` = только после завершения pipeline) |
 | `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут исходящего HTTP запроса с webhook отчетом |
 | `WEBHOOK_REPORT_RESULT_WAIT_SECONDS` | ❌ Нет | `5` | Сколько ждать готовый отчет после завершения pipeline before warning |
-| `WEBHOOK_BEARER_TOKEN` | ❌ Нет | - | Bearer token для авторизации (опционально) |
+| `WEBHOOK_BEARER_TOKEN` | ⚠️ Да, если не `WEBHOOK_AUTH_DISABLED=true` | - | Bearer token для авторизации API |
+| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. В `docker-compose.override.yml` (dev) по умолчанию `true` |
 | `HTTP_READ_HEADER_TIMEOUT_SECONDS` | ❌ Нет | `5` | `http.Server` read header timeout |
 | `HTTP_READ_TIMEOUT_SECONDS` | ❌ Нет | `15` | `http.Server` read timeout |
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
+| `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`). Пусто = встроенный планировщик выключен |
+| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса (например `Europe/Moscow`): в нем считаются `SCHEDULE_TIME` и «вчера» |
 
 **Пример:**
 
@@ -169,22 +163,26 @@ WEBHOOK_REPORT_URL=https://monitoring.example.com/api/reports
 WEBHOOK_TIMEOUT_MINUTES=1
 WEBHOOK_BEARER_TOKEN=your_secret_token_here
 SHUTDOWN_TIMEOUT_SECONDS=30
+SCHEDULE_TIME=06:30
+TZ=Europe/Moscow
 ```
+
+**Встроенный планировщик:** при заданном `SCHEDULE_TIME` webhook-server раз в сутки сам ставит в очередь загрузку за вчерашнюю дату, внешний cron не нужен. Запуск идет через ту же очередь `load`, что и `POST /api/load`. Если сервер стартовал позже `SCHEDULE_TIME`, а в `etl_operation_runs` нет загрузки за вчера со статусом `completed`, загрузка запускается сразу (догоняющий запуск). Пропущенные более ранние дни не догоняются. Отчет на `WEBHOOK_REPORT_URL` содержит поле `trigger`: `api` или `schedule`.
 
 ## Поведение валидации
 
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
-- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
+- `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
-- Для Loki/Grafana используйте `LOG_FORMAT=json` и `LOG_BACKEND=zerolog`.
 
 ## Timeout Map
 
 - `DB_CONNECT_TIMEOUT_SECONDS` - timeout на установление и первичный `Ping()` PostgreSQL.
 - `FTP_CONNECT_TIMEOUT_SECONDS` - timeout на `ftp.Dial(...)`.
-- `WAIT_DELAY_MINUTES` - бизнес-ожидание Frontol перед чтением `response` файлов.
-- `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на стадию `load/reconcile` одного файла.
+- `WAIT_DELAY_MINUTES` - верхняя граница ожидания ответа Frontol; папка ответов опрашивается каждые `RESPONSE_POLL_INTERVAL_SECONDS`, и обработка начинается, как только ответ стабилизировался.
+- `PIPELINE_LOAD_TIMEOUT_MINUTES` - лимит на загрузку одного файла в БД.
 - `CLI_RUN_TIMEOUT_MINUTES` - внешний timeout CLI запусков ETL.
 - `OPERATION_STALE_TIMEOUT_MINUTES` - TTL для operation-level lifecycle registry; после рестарта старые `started/queued/processing/timeout_reported` операции будут помечены как `abandoned`.
 - `WEBHOOK_TIMEOUT_MINUTES` - timeout SLA webhook-отчета как бизнес-события, не HTTP клиента.
@@ -193,12 +191,9 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 - `HTTP_READ_HEADER_TIMEOUT_SECONDS`, `HTTP_READ_TIMEOUT_SECONDS`, `HTTP_WRITE_TIMEOUT_SECONDS`, `HTTP_IDLE_TIMEOUT_SECONDS` - таймауты встроенного `http.Server`.
 - `SHUTDOWN_TIMEOUT_SECONDS` - лимит graceful shutdown для `webhook-server`.
 
-## Loki/Grafana Logging
+## Логи
 
-После reliability/logging refactor приложение пишет Loki-friendly structured events в JSON при `LOG_FORMAT=json`.
-
-Прямая отправка в Loki включается через `LOG_SINK=loki` или `LOG_SINK=both`.
-Без этой настройки поведение остается прежним: логи идут только в `stdout`.
+Логи пишутся только в `stdout` (смотреть через `docker logs`). При `LOG_FORMAT=json` каждая строка — JSON-событие.
 
 Ключевые типы событий:
 
@@ -210,7 +205,7 @@ SHUTDOWN_TIMEOUT_SECONDS=30
 - `etl_kassa_summary`
 - `auth_missing`, `auth_invalid_format`, `auth_invalid_token`
 
-Полезные общие поля для Loki/Grafana:
+Полезные общие поля для фильтрации:
 
 - `event`
 - `log_kind`
@@ -249,7 +244,7 @@ PUBLICHOST=localhost
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -346,7 +341,7 @@ PUBLICHOST=localhost
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -376,7 +371,7 @@ WEBHOOK_BEARER_TOKEN=
 ```bash
 # ❌ НЕ ИСПОЛЬЗУЙТЕ в production:
 DB_PASSWORD=password
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 
 # ✅ Используйте сложные пароли:
 DB_PASSWORD=Xy9$m2Kp3L#n

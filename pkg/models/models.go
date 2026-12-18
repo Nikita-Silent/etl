@@ -31,11 +31,11 @@ type Config struct {
 	BatchSize             int
 	MaxRetries            int
 	RetryDelay            time.Duration
-	WaitDelayMinutes      time.Duration
+	WaitDelayMinutes      time.Duration // Максимальное ожидание ответа кассы
+	ResponsePollInterval  time.Duration // Интервал опроса папки ответов
 	PipelineLoadTimeout   time.Duration
 	CLIRunTimeout         time.Duration
 	OperationStaleTimeout time.Duration
-	WorkerPoolSize        int // Number of concurrent file processing workers (default: 10)
 	LogLevel              string
 	LogFormat             string // json or text/console
 	LogBackend            string // slog or zerolog
@@ -47,11 +47,13 @@ type Config struct {
 	WebhookReportHTTPTimeout       time.Duration
 	WebhookReportResultWaitTimeout time.Duration
 	WebhookBearerToken             string // Bearer token for webhook authorization
+	WebhookAuthDisabled            bool   // Explicit opt-out: allow running without bearer token
 	HTTPReadHeaderTimeout          time.Duration
 	HTTPReadTimeout                time.Duration
 	HTTPWriteTimeout               time.Duration
 	HTTPIdleTimeout                time.Duration
 	ShutdownTimeout                time.Duration // Graceful shutdown timeout (default: 30 seconds)
+	ScheduleTime                   string        // HH:MM local time for the daily load of yesterday (empty = disabled)
 }
 
 // KassaFolder represents a kassa folder structure
@@ -322,6 +324,19 @@ type FileLoadState struct {
 	UpdatedAt           time.Time          `json:"updated_at"`
 }
 
+// FileParseFailure — запись карантина для файла, который не удалось распарсить.
+type FileParseFailure struct {
+	LogicalKey    string
+	ContentHash   string
+	RemotePath    string
+	RequestedDate string
+	SourceFolder  string
+	LastError     string
+	Attempts      int
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
+}
+
 // ProcessingStats represents processing statistics
 type ProcessingStats struct {
 	StartTime          time.Time
@@ -329,14 +344,6 @@ type ProcessingStats struct {
 	FilesSkipped       int
 	TransactionsLoaded int
 	Errors             int
-}
-
-// AvgTimePerFile calculates average processing time per file
-func (ps *ProcessingStats) AvgTimePerFile() time.Duration {
-	if ps.FilesProcessed == 0 {
-		return 0
-	}
-	return time.Since(ps.StartTime) / time.Duration(ps.FilesProcessed)
 }
 
 // CardStatusChange represents card status change transaction (type 27)

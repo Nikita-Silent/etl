@@ -46,7 +46,7 @@ Content-Type: application/json
 Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установлен
 
 {
-  "date": "2024-12-18"  # Опционально, по умолчанию сегодня
+  "date": "2024-12-18"  # Опционально, по умолчанию вчера; сегодняшняя дата и будущие дают 400
 }
 ```
 
@@ -80,7 +80,7 @@ Authorization: Bearer <token>  # Если WEBHOOK_BEARER_TOKEN установл�
 **Примеры:**
 
 ```bash
-# ETL для сегодняшней даты
+# ETL для вчерашней даты (сегодняшнюю грузить нельзя: смена не закрыта)
 curl -X POST http://localhost:$SERVER_PORT/api/load \
   -H 'Content-Type: application/json' \
   -d '{}'
@@ -266,6 +266,7 @@ docker-compose logs webhook-server | grep "req_1234567890"
 - `error_breakdown`
 - `error_samples`
 - `files_recovered`
+- `files_empty` — ответы из одной шапки (день без продаж), дата закрыта; у такой папки в `kassa_details` статус `empty`
 - `kassa_details`
 
 ---
@@ -459,7 +460,7 @@ DB_SSLMODE=disable  # или require для production
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -492,6 +493,8 @@ WAIT_DELAY_MINUTES=1
 ## 📝 Примеры использования
 
 ### Сценарий 1: Автоматизированный ETL через cron
+
+> Для ежедневной загрузки за вчера проще включить встроенный планировщик (`SCHEDULE_TIME`, см. [CONFIGURATION.md](../CONFIGURATION.md)). Внешний cron нужен, только если он выключен.
 
 ```bash
 #!/bin/bash

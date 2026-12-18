@@ -15,6 +15,7 @@ const (
 	DefaultHTTPWriteTimeout               = 30 * time.Second
 	DefaultHTTPIdleTimeout                = 60 * time.Second
 	DefaultShutdownTimeout                = 30 * time.Second
+	DefaultResponsePollInterval           = 10 * time.Second
 )
 
 func (c *Config) EffectiveDBConnectTimeout() time.Duration {
@@ -29,6 +30,14 @@ func (c *Config) EffectiveFTPConnectTimeout() time.Duration {
 		return DefaultFTPConnectTimeout
 	}
 	return c.FTPConnectTimeout
+}
+
+// EffectiveResponsePollInterval — как часто опрашивать папку ответов кассы.
+func (c *Config) EffectiveResponsePollInterval() time.Duration {
+	if c == nil || c.ResponsePollInterval <= 0 {
+		return DefaultResponsePollInterval
+	}
+	return c.ResponsePollInterval
 }
 
 func (c *Config) EffectivePipelineLoadTimeout() time.Duration {

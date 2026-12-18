@@ -9,6 +9,7 @@ import (
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
+	_ "github.com/golang-migrate/migrate/v4/source/file" // file:// для cmd/migrate -path
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver
 
@@ -150,11 +151,6 @@ func (m *Migrator) Steps(n int) error {
 		return fmt.Errorf("failed to run migration steps: %w", err)
 	}
 	return nil
-}
-
-// Version returns current migration version
-func (m *Migrator) Version() (uint, bool, error) {
-	return m.migrate.Version()
 }
 
 // Force sets migration version without running migrations

@@ -11,10 +11,10 @@ services:
       LOG_LEVEL: info
       BATCH_SIZE: 1000
       MAX_RETRIES: 3
-      WAIT_DELAY_MINUTES: 1
+      WAIT_DELAY_MINUTES: 5
       # Override with production values
-      DB_PASSWORD: ${DB_PASSWORD:-secure_password_change_me}
-      FTP_PASSWORD: ${FTP_PASSWORD:-secure_ftp_password_change_me}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       WEBHOOK_REPORT_URL: ${WEBHOOK_REPORT_URL:-}
     # Remove port exposure in production (use reverse proxy)
     ports: []
@@ -32,7 +32,7 @@ services:
       LOG_LEVEL: info
       BATCH_SIZE: 1000
       MAX_RETRIES: 3
-      WAIT_DELAY_MINUTES: 1
+      WAIT_DELAY_MINUTES: 5
       # Override with production values
-      DB_PASSWORD: ${DB_PASSWORD:-secure_password_change_me}
-      FTP_PASSWORD: ${FTP_PASSWORD:-secure_ftp_password_change_me}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}

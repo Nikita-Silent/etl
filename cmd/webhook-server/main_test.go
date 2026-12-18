@@ -73,7 +73,7 @@ func findRepoRoot(t *testing.T) string {
 	}
 
 	dir := wd
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if _, err := os.Stat(filepath.Join(dir, "api", "openapi.yaml")); err == nil {
 			return dir
 		}
@@ -115,6 +115,24 @@ func TestWebhookHandler_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestWebhookHandler_BodyTooLarge(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	body := `{"date":"2024-01-01","pad":"` + strings.Repeat("x", maxLoadRequestBodyBytes) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d", rec.Code)
+	}
+	if size := s.queueManager.GetOrCreateQueue(OperationTypeLoad).Size(); size != 0 {
+		t.Fatalf("expected nothing enqueued, got %d", size)
+	}
+}
+
 func TestWebhookHandler_InvalidDate(t *testing.T) {
 	s := newTestServer(t, "token")
 	mux := newTestMux(s)
@@ -142,7 +160,7 @@ func TestWebhookHandler_Queued(t *testing.T) {
 		t.Fatalf("expected 202, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -195,7 +213,7 @@ func TestQueueStatusHandler_OK(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -340,7 +358,7 @@ func TestQueueStatusHandler_ShuttingDownFlag(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 
-	var payload map[string]interface{}
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -372,7 +390,7 @@ func TestStopDrainsLoadQueue(t *testing.T) {
 	queue := s.queueManager.GetOrCreateQueue(OperationTypeLoad)
 	queue.workerStarted = false
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := s.enqueue(&QueueItem{
 			RequestID:     "req-stop-" + time.Now().Format("150405.000000000"),
 			Date:          "2024-12-01",
@@ -426,7 +444,7 @@ func TestRunETLPipelineTimeoutDoesNotReleaseQueueEarly(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout", "req-timeout", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 
@@ -457,7 +475,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 		statuses []string
 	)
 	reportServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		var report WebhookReport
 		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 			t.Fatalf("decode report: %v", err)
@@ -494,7 +512,7 @@ func TestRunETLPipelineSendsFinalReportAfterTimeout(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", s.logger)
+		s.runETLPipeline("op-timeout-final", "req-timeout-final", "2026-03-23", TriggerAPI, s.logger)
 		close(done)
 	}()
 
@@ -598,10 +616,41 @@ func TestWebhookHandler_DefaultDate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if payload.Date == "" {
-		t.Fatalf("expected date to be set")
+	if want := time.Now().AddDate(0, 0, -1).Format("2006-01-02"); payload.Date != want {
+		t.Fatalf("default date = %q, want yesterday %q", payload.Date, want)
 	}
-	if _, err := time.Parse("2006-01-02", payload.Date); err != nil {
-		t.Fatalf("expected YYYY-MM-DD date, got %s", payload.Date)
+}
+
+func TestWebhookHandler_RejectsToday(t *testing.T) {
+	s := newTestServer(t, "token")
+	mux := newTestMux(s)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/load", strings.NewReader(`{"date":"`+time.Now().Format("2006-01-02")+`"}`))
+	req.Header.Set("Authorization", "Bearer token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for today, got %d", rec.Code)
+	}
+}
+
+func TestCheckAuthConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     models.Config
+		wantErr bool
+	}{
+		{name: "token configured", cfg: models.Config{WebhookBearerToken: "secret"}},
+		{name: "explicitly disabled", cfg: models.Config{WebhookAuthDisabled: true}},
+		{name: "empty token without opt-out", cfg: models.Config{}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkAuthConfig(&tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkAuthConfig() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }

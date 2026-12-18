@@ -21,7 +21,7 @@ services:
   
   # FTP Structure Init Container (creates folder structure)
   ftp-structure-init:
-    image: alpine:latest
+    image: alpine:3.24
     container_name: frontol-ftp-structure-init
     environment:
       FTP_USER: ${FTP_USER:-frontol}
@@ -50,7 +50,7 @@ services:
         condition: service_completed_successfully
     environment:
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       # FTP_ROOT_PATH is auto-generated from FTP_USER if not set
       FTP_ROOT_PATH: ${FTP_ROOT_PATH:-}
       PUBLICHOST: ${PUBLICHOST:-}
@@ -60,15 +60,6 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       LOG_BACKEND: ${LOG_BACKEND:-zerolog}
-      LOG_SINK: ${LOG_SINK:-stdout}
-      LOKI_URL: ${LOKI_URL:-}
-      LOKI_TENANT_ID: ${LOKI_TENANT_ID:-}
-      LOKI_USERNAME: ${LOKI_USERNAME:-}
-      LOKI_PASSWORD: ${LOKI_PASSWORD:-}
-      LOKI_BATCH_WAIT_MS: ${LOKI_BATCH_WAIT_MS:-1000}
-      LOKI_BATCH_SIZE: ${LOKI_BATCH_SIZE:-100}
-      LOKI_TIMEOUT_SECONDS: ${LOKI_TIMEOUT_SECONDS:-5}
-      LOKI_LABELS: ${LOKI_LABELS:-app=frontol-etl,service=ftp-server,env=dev}
     volumes:
       - ftp_data:/home/ftp
     ports:
@@ -103,7 +94,7 @@ services:
       FTP_HOST: ${FTP_HOST:-ftp-server}
       FTP_PORT: ${FTP_PORT:-21}
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
       FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
       KASSA_STRUCTURE: ${KASSA_STRUCTURE:-P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54;S6:S6;L98:L98;L32:L32;S39:S39;O49:O49;L28:L28}
@@ -113,25 +104,23 @@ services:
       BATCH_SIZE: ${BATCH_SIZE:-1000}
       MAX_RETRIES: ${MAX_RETRIES:-3}
       RETRY_DELAY_SECONDS: ${RETRY_DELAY_SECONDS:-5}
-      WAIT_DELAY_MINUTES: ${WAIT_DELAY_MINUTES:-1}
+      WAIT_DELAY_MINUTES: ${WAIT_DELAY_MINUTES:-5}
+      RESPONSE_POLL_INTERVAL_SECONDS: ${RESPONSE_POLL_INTERVAL_SECONDS:-10}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       LOG_BACKEND: ${LOG_BACKEND:-zerolog}
-      LOG_SINK: ${LOG_SINK:-stdout}
-      LOKI_URL: ${LOKI_URL:-}
-      LOKI_TENANT_ID: ${LOKI_TENANT_ID:-}
-      LOKI_USERNAME: ${LOKI_USERNAME:-}
-      LOKI_PASSWORD: ${LOKI_PASSWORD:-}
-      LOKI_BATCH_WAIT_MS: ${LOKI_BATCH_WAIT_MS:-1000}
-      LOKI_BATCH_SIZE: ${LOKI_BATCH_SIZE:-100}
-      LOKI_TIMEOUT_SECONDS: ${LOKI_TIMEOUT_SECONDS:-5}
-      LOKI_LABELS: ${LOKI_LABELS:-app=frontol-etl,service=webhook-server,env=dev}
 
       # Webhook Configuration
       SERVER_PORT: ${SERVER_PORT:-8080}
       WEBHOOK_REPORT_URL: ${WEBHOOK_REPORT_URL:-}
       WEBHOOK_TIMEOUT_MINUTES: ${WEBHOOK_TIMEOUT_MINUTES:-0}
       WEBHOOK_BEARER_TOKEN: ${WEBHOOK_BEARER_TOKEN:-}
+      # Пустой токен допустим только при явном WEBHOOK_AUTH_DISABLED=true
+      WEBHOOK_AUTH_DISABLED: ${WEBHOOK_AUTH_DISABLED:-false}
+
+      # Ежедневная загрузка за вчера (HH:MM по TZ, пусто = выключено)
+      SCHEDULE_TIME: ${SCHEDULE_TIME:-}
+      TZ: ${TZ:-UTC}
     ports:
       - "${SERVER_PORT:-8080}:${SERVER_PORT:-8080}"
     networks:
@@ -165,7 +154,7 @@ services:
       FTP_HOST: ${FTP_HOST:-ftp-server}
       FTP_PORT: ${FTP_PORT:-21}
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
       FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
       KASSA_STRUCTURE: ${KASSA_STRUCTURE:-P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54;S6:S6;L98:L98;L32:L32;S39:S39;O49:O49;L28:L28}
@@ -174,19 +163,11 @@ services:
       BATCH_SIZE: ${BATCH_SIZE:-1000}
       MAX_RETRIES: ${MAX_RETRIES:-3}
       RETRY_DELAY_SECONDS: ${RETRY_DELAY_SECONDS:-5}
-      WAIT_DELAY_MINUTES: ${WAIT_DELAY_MINUTES:-1}
+      WAIT_DELAY_MINUTES: ${WAIT_DELAY_MINUTES:-5}
+      RESPONSE_POLL_INTERVAL_SECONDS: ${RESPONSE_POLL_INTERVAL_SECONDS:-10}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       LOG_BACKEND: ${LOG_BACKEND:-zerolog}
-      LOG_SINK: ${LOG_SINK:-stdout}
-      LOKI_URL: ${LOKI_URL:-}
-      LOKI_TENANT_ID: ${LOKI_TENANT_ID:-}
-      LOKI_USERNAME: ${LOKI_USERNAME:-}
-      LOKI_PASSWORD: ${LOKI_PASSWORD:-}
-      LOKI_BATCH_WAIT_MS: ${LOKI_BATCH_WAIT_MS:-1000}
-      LOKI_BATCH_SIZE: ${LOKI_BATCH_SIZE:-100}
-      LOKI_TIMEOUT_SECONDS: ${LOKI_TIMEOUT_SECONDS:-5}
-      LOKI_LABELS: ${LOKI_LABELS:-app=frontol-etl,service=loader,env=dev}
     volumes:
       - app_data:/tmp/frontol
     networks:
@@ -197,7 +178,9 @@ services:
 
   # Parser Test (for testing file parsing)
   parser-test:
-    build: .
+    build:
+      context: .
+      target: tools
     container_name: frontol-parser-test
     environment:
       # Minimal environment for parser testing
@@ -212,13 +195,15 @@ services:
 
   # Send Request (send request files to all kassas)
   send-request:
-    build: .
+    build:
+      context: .
+      target: tools
     container_name: frontol-send-request
     environment:
       FTP_HOST: ${FTP_HOST:-ftp-server}
       FTP_PORT: ${FTP_PORT:-21}
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
       KASSA_STRUCTURE: ${KASSA_STRUCTURE:-P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54;S6:S6;L98:L98;L32:L32;S39:S39;O49:O49;L28:L28}
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -233,13 +218,15 @@ services:
 
   # Clear Requests (clear request/response folders)
   clear-requests:
-    build: .
+    build:
+      context: .
+      target: tools
     container_name: frontol-clear-requests
     environment:
       FTP_HOST: ${FTP_HOST:-ftp-server}
       FTP_PORT: ${FTP_PORT:-21}
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
       FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
       KASSA_STRUCTURE: ${KASSA_STRUCTURE:-P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54;S6:S6;L98:L98;L32:L32;S39:S39;O49:O49;L28:L28}
@@ -255,13 +242,15 @@ services:
 
   # FTP Check (diagnostic tool to check FTP state)
   ftp-check:
-    build: .
+    build:
+      context: .
+      target: tools
     container_name: frontol-ftp-check
     environment:
       FTP_HOST: ${FTP_HOST:-ftp-server}
       FTP_PORT: ${FTP_PORT:-21}
       FTP_USER: ${FTP_USER:-frontol}
-      FTP_PASSWORD: ${FTP_PASSWORD:-frontol123}
+      FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       FTP_REQUEST_DIR: ${FTP_REQUEST_DIR:-/request}
       FTP_RESPONSE_DIR: ${FTP_RESPONSE_DIR:-/response}
       KASSA_STRUCTURE: ${KASSA_STRUCTURE:-P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54;S6:S6;L98:L98;L32:L32;S39:S39;O49:O49;L28:L28}
@@ -274,6 +263,25 @@ services:
     profiles:
       - cli
     command: ["./ftp-check"]
+
+  # Служебные утилиты (clear-db и др.) — не входят в рабочий образ
+  # Пример: docker compose run --rm tools ./clear-db --confirm
+  tools:
+    build:
+      context: .
+      target: tools
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-kassa_db}
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+    networks:
+      - frontol-network
+    profiles:
+      - cli
+    command: ["sh", "-c", "ls /app"]
 
 volumes:
   ftp_data:

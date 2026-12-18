@@ -22,7 +22,6 @@ func main() {
 		Output:  os.Stdout,
 		Backend: os.Getenv("LOG_BACKEND"),
 	})
-	defer func() { _ = defaultLogger.Close() }()
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Check command line arguments
@@ -43,7 +42,6 @@ func main() {
 		Output:  os.Stdout,
 		Backend: os.Getenv("LOG_BACKEND"),
 	})
-	defer func() { _ = loggerInstance.Close() }()
 	operationID := logger.NewOperationID()
 	log := loggerInstance.WithComponent("loader-local").WithOperationID(operationID)
 

@@ -55,3 +55,4 @@ cmd/**/main
 .dolt/
 *.db
 .beads-credential-key
+/integration-test.log
