@@ -65,16 +65,21 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		overallStatus = "degraded"
 	}
 
+	// Свежесть, которую не удалось проверить, — тоже алерт: иначе Kuma не заметит
+	// отсутствие загрузок. Текст ошибки только в журнал, наружу — статус.
 	lastCompleted, err := lastCompletedLoadFunc(r.Context(), s)
-	stale := err == nil && loadStale(time.Now(), processStartedAt, lastCompleted)
+	lastLoadStatus := "healthy"
 	switch {
 	case err != nil:
-		checks["last_load"] = map[string]any{"status": "unknown", "error": err.Error()}
-	case stale:
-		checks["last_load"] = map[string]any{"status": "stale"}
-	default:
-		checks["last_load"] = map[string]any{"status": "healthy"}
+		lastLoadStatus = "unknown"
+		s.logger.Warn("Failed to check last completed load for health",
+			"error", err.Error(),
+			"event", "health_last_load_check_failed",
+		)
+	case loadStale(time.Now(), processStartedAt, lastCompleted):
+		lastLoadStatus = "stale"
 	}
+	checks["last_load"] = map[string]any{"status": lastLoadStatus}
 
 	checks["queues"] = map[string]any{
 		"load_queue_size":     s.queueManager.GetQueueSize(OperationTypeLoad),
@@ -84,8 +89,8 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		"is_shutting_down":    s.stopping.Load(),
 	}
 
-	if stale {
-		overallStatus = "stale"
+	if lastLoadStatus != "healthy" {
+		overallStatus = lastLoadStatus
 	}
 	response := map[string]any{
 		"status":              overallStatus,

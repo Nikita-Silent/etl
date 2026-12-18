@@ -25,6 +25,7 @@ const (
 	StatusFailed          Status = "failed"
 	StatusTimeoutReported Status = "timeout_reported"
 	StatusAbandoned       Status = "abandoned"
+	StatusSkipped         Status = "skipped"
 )
 
 const terminalStatusRank = 4
@@ -203,6 +204,28 @@ func (s *Store) DatesNeedingLoad(ctx context.Context, dates []string) ([]string,
 		return nil, fmt.Errorf("iterate dates needing load: %w", err)
 	}
 	return due, nil
+}
+
+// LoadCompleted сообщает, есть ли по дате успешная загрузка (load или cli_load).
+func (s *Store) LoadCompleted(ctx context.Context, date string) (bool, error) {
+	pool, err := s.poolOrErr()
+	if err != nil {
+		return false, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT 1 FROM etl_operation_runs
+		WHERE date = $1 AND operation_type IN ('load', 'cli_load') AND status = $2
+		LIMIT 1
+	`, date, StatusCompleted)
+	if err != nil {
+		return false, fmt.Errorf("query completed load: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate completed load: %w", err)
+	}
+	return found, nil
 }
 
 // LastCompletedLoad возвращает время завершения последней успешной загрузки

@@ -143,6 +143,7 @@ services:
       ftp-server:
         condition: service_started
     environment:
+      TZ: ${TZ:-UTC}  # календарная дата CLI по той же зоне, что у webhook-server
       # Database Configuration (external PostgreSQL cluster)
       DB_HOST: ${DB_HOST}
       DB_PORT: ${DB_PORT:-5432}

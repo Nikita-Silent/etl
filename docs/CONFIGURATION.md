@@ -153,7 +153,7 @@ LOG_LEVEL=info
 | `HTTP_IDLE_TIMEOUT_SECONDS` | ❌ Нет | `60` | `http.Server` idle timeout |
 | `SHUTDOWN_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут graceful shutdown для webhook server |
 | `SCHEDULE_TIME` | ❌ Нет | - | Время ежедневной загрузки за вчера в формате `HH:MM` (например `06:30`); там же повторы незавершённых дат за 7 дней. Пусто = встроенный планировщик выключен |
-| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса (например `Europe/Moscow`): в нем считаются `SCHEDULE_TIME` и «вчера» |
+| `TZ` | ❌ Нет | `UTC` | Часовой пояс процесса, имя IANA (например `Europe/Moscow`; неверное имя — ошибка старта): в нем считаются `SCHEDULE_TIME` и «вчера», у webhook-server и loader |
 
 **Пример:**
 

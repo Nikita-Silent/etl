@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -675,5 +676,26 @@ func TestLoadStale(t *testing.T) {
 				t.Fatalf("loadStale() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Ошибка проверки свежести даёт 503 и статус unknown, текст ошибки наружу не уходит.
+func TestHealthHandler_LastLoadCheckErrorIsUnknownWithoutDetails(t *testing.T) {
+	s := newTestServer(t, "")
+	orig := lastCompletedLoadFunc
+	lastCompletedLoadFunc = func(ctx context.Context, s *Server) (*time.Time, error) {
+		return nil, errors.New(`permission denied for table etl_operation_runs host=secret-db`)
+	}
+	t.Cleanup(func() { lastCompletedLoadFunc = orig })
+
+	rec := httptest.NewRecorder()
+	s.healthHandler(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"last_load":{"status":"unknown"}`) || strings.Contains(body, "secret-db") || strings.Contains(body, "etl_operation_runs") {
+		t.Fatalf("body = %s, want last_load unknown without error text", body)
 	}
 }

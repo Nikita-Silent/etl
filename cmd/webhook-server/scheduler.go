@@ -22,6 +22,12 @@ var (
 		}
 		return s.opStore.DatesNeedingLoad(ctx, dates)
 	}
+	loadCompletedFunc = func(ctx context.Context, s *Server, date string) (bool, error) {
+		if s.opStore == nil {
+			return false, errors.New("operation registry is not configured")
+		}
+		return s.opStore.LoadCompleted(ctx, date)
+	}
 )
 
 // sweepWindowDays — сколько последних дат (до вчера включительно) sweep догружает сам.

@@ -342,7 +342,7 @@ paths:
                     is_shutting_down: false
                 response_time_ms: 19
         '503':
-          description: Одна из зависимостей unhealthy (degraded) или нет успешной загрузки за 26 ч (stale)
+          description: Одна из зависимостей unhealthy (degraded), нет успешной загрузки за 26 ч (stale) или это не удалось проверить (unknown)
           content:
             application/json:
               schema:
@@ -518,8 +518,7 @@ components:
             status:
               type: string
               enum: [healthy, stale, unknown]
-            error:
-              type: string
+              description: unknown — свежесть не удалось проверить (детали в журнале сервера), ответ 503
 
     HealthStatus:
       type: object
@@ -533,7 +532,7 @@ components:
         status:
           type: string
           description: Статус сервера
-          enum: [healthy, degraded, stale]
+          enum: [healthy, degraded, stale, unknown]
           example: "healthy"
         last_completed_load:
           type: string

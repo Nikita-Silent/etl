@@ -269,3 +269,64 @@ func TestStopShutsDownScheduler(t *testing.T) {
 		t.Fatalf("load queue size after Stop = %d, want 0", got)
 	}
 }
+
+// Плановая задача, дату которой уже закрыл другой запуск, не перезапрашивает кассы.
+func TestSkipLoadedScheduledDate(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		done     bool
+		checkErr error
+		want     bool
+	}{
+		{name: "already completed", done: true, want: true},
+		{name: "not loaded", done: false, want: false},
+		{name: "registry error runs anyway", checkErr: errors.New("db down"), want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t, "")
+			s.opStore = nil
+			orig := loadCompletedFunc
+			loadCompletedFunc = func(ctx context.Context, s *Server, date string) (bool, error) {
+				if date != "2026-10-06" {
+					t.Errorf("checked %s, want 2026-10-06", date)
+				}
+				return tt.done, tt.checkErr
+			}
+			t.Cleanup(func() { loadCompletedFunc = orig })
+
+			item := &QueueItem{OperationID: "op", Date: "2026-10-06", OperationType: OperationTypeLoad, Trigger: TriggerSchedule, Logger: s.logger}
+			if got := s.skipLoadedScheduledDate(context.Background(), item); got != tt.want {
+				t.Fatalf("skipLoadedScheduledDate() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Переход на летнее и зимнее время: в день перехода запуск срабатывает ровно один
+// раз (несуществующий час Go сдвигает на час), следующий — на следующий день.
+func TestNextScheduledRunAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-03-08: 02:00 → 03:00, часа 02:30 нет; Go нормализует его в 01:30 EST.
+	now := time.Date(2026, 3, 8, 1, 0, 0, 0, loc)
+	spring := nextScheduledRun(now, 2, 30)
+	if spring.Day() != 8 || !spring.After(now) {
+		t.Fatalf("spring-forward run = %v, want once on Mar 8 after %v", spring, now)
+	}
+	if next := nextScheduledRun(spring, 2, 30); !next.Equal(time.Date(2026, 3, 9, 2, 30, 0, 0, loc)) {
+		t.Fatalf("run after spring-forward = %v, want next day 02:30", next)
+	}
+	// 2026-11-01: 02:00 → 01:00, час 01:30 повторяется.
+	fall := nextScheduledRun(time.Date(2026, 11, 1, 0, 0, 0, 0, loc), 1, 30)
+	if fall.Day() != 1 || fall.Hour() != 1 || fall.Minute() != 30 {
+		t.Fatalf("fall-back run = %v, want Nov 1 01:30", fall)
+	}
+	if next := nextScheduledRun(fall.Add(30*time.Minute), 1, 30); next.Day() != 2 {
+		t.Fatalf("run after repeated hour = %v, want next day (fires once)", next)
+	}
+	if sweepDates(fall, 1, 30)[0] != "2026-10-31" {
+		t.Fatalf("yesterday on fall-back day = %v", sweepDates(fall, 1, 30)[0])
+	}
+}

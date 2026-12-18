@@ -305,6 +305,9 @@ func (s *Server) processQueueItem(item *QueueItem) {
 
 	switch item.OperationType {
 	case OperationTypeLoad:
+		if item.Trigger == TriggerSchedule && s.skipLoadedScheduledDate(ctx, item) {
+			break
+		}
 		s.runETLPipeline(item.OperationID, item.RequestID, item.Date, item.Trigger, log)
 	default:
 		now := time.Now()
@@ -346,6 +349,42 @@ func (s *Server) processQueueItem(item *QueueItem) {
 		"operation_type", item.OperationType,
 		"event", "queue_item_removed",
 	)
+}
+
+// skipLoadedScheduledDate: плановая задача могла простоять в очереди, пока дату
+// закрыл другой запуск. Тогда не перезапрашиваем кассы. Ручной /api/load не проверяется.
+func (s *Server) skipLoadedScheduledDate(ctx context.Context, item *QueueItem) bool {
+	done, err := loadCompletedFunc(ctx, s, item.Date)
+	if err != nil {
+		// Загрузка идемпотентна: при сомнении запускаем.
+		item.Logger.WarnContext(ctx, "Failed to check registry before scheduled load, running it",
+			"date", item.Date,
+			"error", err.Error(),
+			"event", "scheduler_precheck_failed",
+		)
+		return false
+	}
+	if !done {
+		return false
+	}
+	now := time.Now()
+	s.trackOperation(ctx, operations.Record{
+		OperationID:   item.OperationID,
+		RequestID:     item.RequestID,
+		OperationType: string(item.OperationType),
+		Status:        operations.StatusSkipped,
+		Date:          item.Date,
+		Component:     "webhook-server",
+		UpdatedAt:     now,
+		FinishedAt:    &now,
+		ErrorMessage:  "date already loaded",
+		FailedStage:   "already_completed",
+	})
+	item.Logger.InfoContext(ctx, "Scheduled load skipped: date already loaded",
+		"date", item.Date,
+		"event", "scheduler_load_skipped",
+	)
+	return true
 }
 
 func (s *Server) trackOperation(ctx context.Context, record operations.Record) {

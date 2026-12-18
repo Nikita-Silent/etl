@@ -244,6 +244,30 @@ func TestValidateConfig(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "invalid TZ",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{
+					"DB_PASSWORD":  "pass",
+					"FTP_USER":     "user",
+					"FTP_PASSWORD": "pass",
+					"TZ":           "Europe/Atlantis",
+				}
+			},
+			wantErr:   true,
+			errSubstr: "not a valid IANA time zone",
+		},
+		{
+			name: "valid TZ",
+			modifyFn: func(t *testing.T) map[string]string {
+				return map[string]string{
+					"DB_PASSWORD":  "pass",
+					"FTP_USER":     "user",
+					"FTP_PASSWORD": "pass",
+					"TZ":           "Europe/Moscow",
+				}
+			},
+		},
+		{
 			name: "invalid DB_PORT (too low)",
 			modifyFn: func(t *testing.T) map[string]string {
 				return map[string]string{
@@ -429,7 +453,7 @@ func TestValidateConfig(t *testing.T) {
 				"LOG_FORMAT", "KASSA_STRUCTURE", "DB_CONNECT_TIMEOUT_SECONDS", "FTP_CONNECT_TIMEOUT_SECONDS",
 				"PIPELINE_LOAD_TIMEOUT_MINUTES", "CLI_RUN_TIMEOUT_MINUTES", "OPERATION_STALE_TIMEOUT_MINUTES", "WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS",
 				"WEBHOOK_REPORT_RESULT_WAIT_SECONDS", "HTTP_READ_HEADER_TIMEOUT_SECONDS", "HTTP_READ_TIMEOUT_SECONDS",
-				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS", "SCHEDULE_TIME",
+				"HTTP_WRITE_TIMEOUT_SECONDS", "HTTP_IDLE_TIMEOUT_SECONDS", "SHUTDOWN_TIMEOUT_SECONDS", "SCHEDULE_TIME", "TZ",
 			}
 			for _, key := range envKeys {
 				envBackup[key] = os.Getenv(key)

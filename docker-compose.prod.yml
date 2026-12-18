@@ -1,8 +1,6 @@
 # Production overrides
 services:
   ftp-server:
-    # Remove port exposure in production (use internal network)
-    ports: []
     restart: unless-stopped
 
   webhook-server:
@@ -16,8 +14,6 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
       FTP_PASSWORD: ${FTP_PASSWORD:?FTP_PASSWORD must be set}
       WEBHOOK_REPORT_URL: ${WEBHOOK_REPORT_URL:-}
-    # Remove port exposure in production (use reverse proxy)
-    ports: []
     restart: unless-stopped
     deploy:
       resources:

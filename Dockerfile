@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # Общая база для runtime- и tools-образов
 FROM alpine:3.24 AS base
 
-RUN apk --no-cache add ca-certificates
+RUN apk --no-cache add ca-certificates tzdata
 
 RUN addgroup -g 1000 -S ftpgroup && \
     adduser -u 1000 -S -G ftpgroup -s /sbin/nologin ftpuser && \

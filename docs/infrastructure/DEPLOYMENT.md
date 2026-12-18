@@ -33,20 +33,22 @@ cp env.example .env            # только при первом запуске
 docker compose up -d --build   # сборка образа; migrate применяет миграции до старта сервисов
 ```
 
-- В `.env` обязательно заполнить: `DB_*`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, `WEBHOOK_BEARER_TOKEN`, `SCHEDULE_TIME` (например `06:30`) и `TZ` (например `Europe/Moscow`). Без `DB_PASSWORD`, `FTP_PASSWORD` и токена (или `WEBHOOK_AUTH_DISABLED=true`) сервисы не стартуют.
+- В `.env` обязательно заполнить: `DB_*`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, `WEBHOOK_BEARER_TOKEN`, `SCHEDULE_TIME` (например `06:30`) и `TZ` (имя зоны IANA, например `Europe/Moscow`). Без `DB_PASSWORD`, `FTP_PASSWORD` и токена (или `WEBHOOK_AUTH_DISABLED=true`) сервисы не стартуют, с неверным `TZ` тоже.
 - Строка `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` из `env.example` остаётся в `.env`: по ней `docker compose` берёт прод-настройки и не подхватывает `docker-compose.override.yml` (он для локальной разработки).
+- **`.env` уже есть с прошлого релиза:** `cp` не нужен, но в него один раз дописать из `env.example` строки `COMPOSE_FILE`, `SCHEDULE_TIME` и `TZ`. `COMPOSE_FILE`, экспортированный в shell, перекрывает `.env`; `docker compose config | grep -m1 WAIT_DELAY_MINUTES` должен показать `5`.
+- Порты FTP (`FTP_PORT`, пассивные `PASV_MIN_PORT`–`PASV_MAX_PORT`) и `SERVER_PORT` открыты на хосте для локальной подсети касс; наружу в интернет их не пробрасывать.
 - `--build` нужен при каждом обновлении: без него compose запустит старый образ.
 - `.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;`. Значения читает только compose.
 
 Проверка после запуска:
 
 ```bash
-docker compose ps                                   # migrate завершился с кодом 0, webhook-server running
+docker compose ps -a                                # migrate завершился с кодом 0, webhook-server running
 docker compose run --rm migrate ./migrate version   # 6, без "dirty"
 curl http://localhost:8080/api/health               # 200 и "status": "healthy"
 ```
 
-При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки: это алерт для Uptime Kuma.
+При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). Уже `completed` дата повторно не запрашивается. День без продаж (ответ из одной шапки) остаётся `response_no_rows` и повторяется до выхода из окна 7 дней. `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки, и 503 `unknown`, если проверить не удалось: это алерт для Uptime Kuma.
 
 ### Необязательно
 
@@ -64,7 +66,12 @@ curl http://localhost:8080/api/health               # 200 и "status": "healthy"
   ```
 
   Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными.
-- **Перезагрузка истории** (спека в PR #24, §3): до PR 3 перезаливка удаляла строки, пропавшие из повторной выгрузки. Чтобы вернуть такие строки, удалить `etl_file_load_state` за период и поставить даты через `/api/load` по одной. Восстановится только то, что кассы ещё хранят.
+- **Перезагрузка истории** (спека в PR #24, §3; рекомендуется один раз после первого запуска). Старый релиз мог закрыть дату как `completed`, удалив строки при перезаливке (с PR #19, `614cf9a`, апрель 2026) или загрузив под ней чужую дату. `sweep` такие даты не повторяет, поэтому период ставится вручную:
+  1. Период — от выката PR #19 до остановки прода. Заранее проверить, сколько дней ответы хранят кассы: восстановится только это.
+  2. Один раз сбросить состояние файлов за период, иначе быстрый путь по хешу пропустит файл, совпавший со старым: `DELETE FROM etl_file_load_state WHERE requested_date >= '<дата выката PR #19>';`
+  3. Реестр `etl_operation_runs` не чистить: ручной `/api/load` запускается всегда, старый `completed` его не блокирует, а история запусков остаётся.
+  4. Ставить даты по одной через `/api/load`, от новых к старым, следующую — после завершения предыдущей (`/api/queue/status`).
+  5. Проверить: у каждой даты последняя операция в `etl_operation_runs` — `completed`. `partial`/`failed` разобрать по `error_breakdown` в отчёте (`response_date_mismatch`, `response_no_rows`, `file_quarantined`).
 
 ### CI
 

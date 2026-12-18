@@ -175,6 +175,13 @@ func LoadConfig() (*models.Config, error) {
 
 // ValidateConfig performs comprehensive validation of configuration
 func ValidateConfig(cfg *models.Config) error {
+	// Go при неизвестной зоне молча берёт UTC: SCHEDULE_TIME и «вчера» сдвинулись бы.
+	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" && !strings.HasPrefix(tz, "/") {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("TZ %q is not a valid IANA time zone: %w", tz, err)
+		}
+	}
+
 	// Validate required fields
 	if cfg.DBPassword == "" {
 		return fmt.Errorf("DB_PASSWORD is required")

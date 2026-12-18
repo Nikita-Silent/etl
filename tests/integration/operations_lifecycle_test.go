@@ -177,4 +177,14 @@ func TestDatesNeedingLoad(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("DatesNeedingLoad() = %v, want %v", got, want)
 	}
+
+	for date, wantDone := range map[string]bool{completed: true, cliCompleted: true, completedPartial: true, queuedOld: false, downloadOnly: false, empty: false} {
+		done, err := store.LoadCompleted(ctx, date)
+		if err != nil {
+			t.Fatalf("LoadCompleted(%s): %v", date, err)
+		}
+		if done != wantDone {
+			t.Errorf("LoadCompleted(%s) = %v, want %v", date, done, wantDone)
+		}
+	}
 }
