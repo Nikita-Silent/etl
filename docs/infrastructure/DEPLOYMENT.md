@@ -3,12 +3,13 @@
 ## 📋 Содержание
 
 1. [Обзор](#обзор)
-2. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
-3. [Systemd Service](#systemd-service)
-4. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
-5. [Monitoring и Health Checks](#monitoring-и-health-checks)
-6. [Backup и Recovery](#backup-и-recovery)
-7. [Security Best Practices](#security-best-practices)
+2. [Запуск и обновление](#-запуск-и-обновление)
+3. [Docker Compose (Рекомендуется)](#docker-compose-рекомендуется)
+4. [Systemd Service](#systemd-service)
+5. [Автоматизация (Cron/Systemd Timer)](#автоматизация)
+6. [Monitoring и Health Checks](#monitoring-и-health-checks)
+7. [Backup и Recovery](#backup-и-recovery)
+8. [Security Best Practices](#security-best-practices)
 
 ---
 
@@ -22,85 +23,58 @@ Frontol ETL может быть развернут в production несколь�
 
 ---
 
-## 🏷 Релизы и выкат
+## 🏷 Запуск и обновление
 
-Образы и бинарники никуда не публикуются. CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код.
-
-Раннер `etl` исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors** (`approval_policy: all_external_contributors` в API `actions/permissions/fork-pr-contributor-approval`). Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR.
-
-На время джобы Postgres-сервис CI публикует случайный порт на всех интерфейсах хоста (пароль `test_password`). Снаружи эти порты закрывает фаервол хоста раннера. У раннера не должно быть сетевого доступа к прод-БД и FTP.
-
-Релиз — аннотированный git-тег `vX.Y.Z` на коммите `main` с зелёным CI. Образ собирается на прод-машине из исходников тега. Это единственная процедура выката и отката: `git pull`, `docker compose pull` и запуск без `docker-compose.prod.yml` на проде не используются.
-
-`N` ниже — число новых миграций в релизе, `OLD` — версия схемы до выката (`./migrate version`). Ожидаемая версия после выката равна числу файлов `pkg/migrate/migrations/*.up.sql` в теге.
-
-`.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;` и ломает пароли со спецсимволами, а экспортированные переменные перекрывают `.env` при `docker compose up`. Значения читает только compose. Для `pg_dump`/`psql` параметры подключения задаются вручную переменными `PG*`, пароль вводится без эха.
+Образы и бинарники никуда не публикуются: образ собирается на прод-машине из исходников `main`. Весь запуск — три шага:
 
 ```bash
-DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"   # только этот набор файлов
-export PGHOST=<DB_HOST> PGPORT=<DB_PORT> PGUSER=<DB_USER> PGSSLMODE=<DB_SSLMODE>   # те же значения, что в .env
-read -rsp 'DB password: ' PGPASSWORD; echo; export PGPASSWORD
-# Клиент postgres из контейнера; его версия не ниже версии прод-сервера.
-pg() { docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGSSLMODE postgres:15-alpine "$@"; }
-
-# 1. Код и образ нового релиза (сервисы ещё работают на старом)
-git fetch --tags && git checkout vX.Y.Z
-$DC build
-
-# 2. Предстартовая проверка env (ничего не запускает, секреты не печатает)
-$DC config -q                                        # падает, если нет DB_PASSWORD/FTP_PASSWORD
-$DC config | grep 'KASSA_STRUCTURE:'                 # все кассы, строка не обрезана
-$DC config | grep -cE 'WEBHOOK_BEARER_TOKEN: "?[^" ]|WEBHOOK_AUTH_DISABLED: "?true'   # не 0: иначе webhook-server не стартует
-
-# 3. Миграции и их откат на копии схемы прода (<DB_NAME> — имя прод-БД)
-pg pg_dump --schema-only <DB_NAME> > /tmp/schema.sql
-pg pg_dump --data-only -t schema_migrations <DB_NAME> >> /tmp/schema.sql
-pg createdb migcheck && pg psql -q -v ON_ERROR_STOP=1 migcheck < /tmp/schema.sql
-$DC run --rm -e DB_NAME=migcheck migrate ./migrate up
-$DC run --rm -e DB_NAME=migcheck migrate ./migrate step -N
-$DC run --rm -e DB_NAME=migcheck migrate ./migrate version   # должно быть OLD и без "dirty"
-pg dropdb migcheck
-
-# 4. Выкат: migrate отрабатывает до старта сервисов
-$DC up -d
-$DC run --rm migrate ./migrate version                       # новая версия, без "dirty"
-$DC ps webhook-server                                        # running, не restarting
+git pull                       # код из main
+cp env.example .env            # только при первом запуске, затем заполнить .env (ниже)
+docker compose up -d --build   # сборка образа; migrate применяет миграции до старта сервисов
 ```
 
-**Откат.** Сначала схема, потом код:
+- В `.env` обязательно заполнить: `DB_*`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, `WEBHOOK_BEARER_TOKEN`, `SCHEDULE_TIME` (например `06:30`) и `TZ` (например `Europe/Moscow`). Без `DB_PASSWORD`, `FTP_PASSWORD` и токена (или `WEBHOOK_AUTH_DISABLED=true`) сервисы не стартуют.
+- Строка `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` из `env.example` остаётся в `.env`: по ней `docker compose` берёт прод-настройки и не подхватывает `docker-compose.override.yml` (он для локальной разработки).
+- `--build` нужен при каждом обновлении: без него compose запустит старый образ.
+- `.env` не загружается в shell (`source`/`set -a`): bash режет `KASSA_STRUCTURE` по `;`. Значения читает только compose.
+
+Проверка после запуска:
 
 ```bash
-$DC stop webhook-server
-$DC run --rm migrate ./migrate step -N    # текущим (новым) образом: старый не знает новых версий
-$DC run --rm migrate ./migrate version    # должно быть OLD и без "dirty", иначе не продолжать
-git checkout vPREV && $DC build && $DC up -d
+docker compose ps                                   # migrate завершился с кодом 0, webhook-server running
+docker compose run --rm migrate ./migrate version   # 6, без "dirty"
+curl http://localhost:8080/api/health               # 200 и "status": "healthy"
 ```
 
-Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными. Если `N` = 0, шаги с миграциями пропускаются.
+При `SCHEDULE_TIME` сервер сам загружает вчерашний день и повторяет незавершённые даты последних 7 дней (при старте, в `SCHEDULE_TIME` и раз в 3 ч). `/api/health` отвечает 503 `stale`, если 26 ч не было успешной загрузки: это алерт для Uptime Kuma.
 
-**Не выкатывать цепочку ETL hardening (PR #25 и следующие) до слияния PR 4** (спека в PR #24, §0): до него в планировщике нет повторов дат `partial`/`failed`, а ожидание ответа касс остаётся 1 минутой. Прод остаётся на текущем релизе. При первом выкате `SCHEDULE_TIME` остаётся пустым до перезагрузки истории, после неё задаётся.
+### Необязательно
+
+Эти шаги не нужны для запуска на остановленном проде. Они пригодятся, когда сервис работает и данные критичны.
+
+- **Предстартовая проверка env:** `docker compose config -q` падает, если не задан обязательный пароль; `docker compose config | grep 'KASSA_STRUCTURE:'` показывает все кассы.
+- **Релиз тегом:** вместо `git pull` можно выкатывать аннотированный тег `vX.Y.Z` на коммите `main` с зелёным CI: `git fetch --tags && git checkout vX.Y.Z`, дальше те же команды.
+- **Откат.** Сначала схема, потом код. `N` — число новых миграций, `OLD` — версия до обновления:
+
+  ```bash
+  docker compose stop webhook-server
+  docker compose run --rm migrate ./migrate step -N    # текущим образом: старый не знает новых версий
+  docker compose run --rm migrate ./migrate version    # OLD и без "dirty", иначе не продолжать
+  git checkout <предыдущий коммит или тег> && docker compose up -d --build
+  ```
+
+  Не `migrate down`: эта команда откатывает все миграции, включая таблицы с данными.
+- **Перезагрузка истории** (спека в PR #24, §3): до PR 3 перезаливка удаляла строки, пропавшие из повторной выгрузки. Чтобы вернуть такие строки, удалить `etl_file_load_state` за период и поставить даты через `/api/load` по одной. Восстановится только то, что кассы ещё хранят.
+
+### CI
+
+CI (`.github/workflows/ci.yml`, self-hosted раннер `etl`) только проверяет код. Раннер исполняет код из PR на машине владельца, поэтому в настройках репозитория (Settings → Actions → General → Fork pull request workflows) должно стоять **Require approval for all external contributors**. Внешний PR не одобряется: владелец проверяет diff, пушит тот же SHA во внутреннюю ветку и открывает из неё внутренний PR. Postgres-сервис CI публикует на время джобы случайный порт (пароль `test_password`); снаружи его закрывает фаервол хоста. У раннера нет сетевого доступа к прод-БД и FTP.
 
 ---
 
 ## 🐳 Docker Compose (Рекомендуется)
 
-### Быстрый старт
-
-```bash
-# 1. Клонировать репозиторий
-git clone <repo-url>
-cd etl
-
-# 2. Настроить окружение
-cp env.example .env
-nano .env  # Установить пароли и хосты
-
-# 3. Запустить сервисы
-docker-compose up -d
-
-# 4. Проверить здоровье
-curl http://localhost:$SERVER_PORT/api/health
-```
+Запуск и обновление — в разделе [Запуск и обновление](#-запуск-и-обновление).
 
 ### Структура сервисов
 
@@ -116,19 +90,7 @@ PostgreSQL внешний и не входит в compose-стек.
 
 ### Production конфигурация
 
-**Используйте существующий `docker-compose.prod.yml`:**
-
-Он уже лежит в корне репозитория и переопределяет уровни логирования, лимиты памяти и публикацию портов для production.
-
-**Запуск:**
-
-```bash
-docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-```
-
-### Обновление версии
-
-Только по процедуре из раздела [Релизы и выкат](#-релизы-и-выкат).
+`docker-compose.prod.yml` переопределяет уровни логирования, лимиты памяти и `WAIT_DELAY_MINUTES`. Его подключает `COMPOSE_FILE` из `.env`, отдельный `-f` не нужен.
 
 ---
 
@@ -574,7 +536,7 @@ DB_SSLMODE=require
 
 ### 5. Регулярные обновления
 
-Новые версии приложения — только по процедуре из раздела [Релизы и выкат](#-релизы-и-выкат). Базовые образы обновляются вместе с релизом (`$DC build`).
+Новые версии приложения — по процедуре из раздела [Запуск и обновление](#-запуск-и-обновление). Базовые образы обновляются вместе с ней (`docker compose up -d --build`).
 
 ```bash
 # Обновление системных пакетов
