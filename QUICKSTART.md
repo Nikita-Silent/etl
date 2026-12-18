@@ -5,7 +5,7 @@
 ## Перед стартом
 
 - PostgreSQL в этом репозитории внешний, его нет в `compose.yml`.
-- Нужны заполненные переменные с `(!)` из `.env.example`; без них `etl` выходит с перечнем недостающих.
+- Нужны заполненные переменные с `(!)` из `.env.example`; без них `etl` выходит с перечнем недостающих. `BIND_ADDRESS` и `PUBLICHOST` — IP хоста в подсети касс (локально — `127.0.0.1`): порты публикуются только на нём.
 
 ## За 5 минут
 
@@ -16,9 +16,9 @@ cp .env.example .env
 docker compose up -d --build   # миграции применяет etl при старте
 docker compose ps -a
 
-curl http://localhost:${SERVER_PORT:-8080}/api/health
+curl http://<BIND_ADDRESS>:<SERVER_PORT>/api/health
 
-curl -X POST http://localhost:${SERVER_PORT:-8080}/api/load \
+curl -X POST http://<BIND_ADDRESS>:<SERVER_PORT>/api/load \
   -H "Authorization: Bearer $WEBHOOK_BEARER_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"date": "2024-12-18"}'

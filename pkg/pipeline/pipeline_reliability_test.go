@@ -26,6 +26,8 @@ type mockFileLoader struct {
 	loadFileData          func(context.Context, models.ParsedTransactions) error
 	loadFileDataWithState func(context.Context, *models.FileLoadState, models.ParsedTransactions) error
 	getFileLoadState      func(context.Context, string) (*models.FileLoadState, error)
+	folderLoadedSince     func(ctx context.Context, sourceFolder, date string, since time.Time) (bool, error)
+	touched               []string
 	// parseFailures — in-memory аналог etl_file_parse_failures
 	parseFailures map[string]models.FileParseFailure
 }
@@ -71,6 +73,18 @@ func (m *mockFileLoader) GetFileLoadState(ctx context.Context, logicalKey string
 		return m.getFileLoadState(ctx, logicalKey)
 	}
 	return nil, nil
+}
+
+func (m *mockFileLoader) FolderLoadedSince(ctx context.Context, sourceFolder, date string, since time.Time) (bool, error) {
+	if m.folderLoadedSince != nil {
+		return m.folderLoadedSince(ctx, sourceFolder, date, since)
+	}
+	return false, nil
+}
+
+func (m *mockFileLoader) TouchFileLoadState(ctx context.Context, logicalKey string) error {
+	m.touched = append(m.touched, logicalKey)
+	return nil
 }
 
 func TestRunWithClientsMarksPartialStatusOnOperationalIssues(t *testing.T) {
@@ -194,6 +208,9 @@ func TestProcessFileFinalizesAfterMarkFailureWithoutReload(t *testing.T) {
 	}
 	if !outcome.Recovered || outcome.LoadedTransactions != 0 {
 		t.Fatalf("second processFile() outcome = %+v, want recovered without load", outcome)
+	}
+	if len(loader.touched) != 1 || loader.touched[0] != committed.LogicalKey {
+		t.Fatalf("touched = %v, want the unchanged file confirmed once", loader.touched)
 	}
 }
 func TestProcessFileQuarantinesRepeatedParseFailures(t *testing.T) {

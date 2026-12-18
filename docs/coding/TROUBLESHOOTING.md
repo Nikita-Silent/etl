@@ -48,17 +48,16 @@ docker compose logs ftp-server
 
 **Настройка passive mode:**
 
-```yaml
-# compose.yml
-ftp-server:
-  environment:
-    - PUBLICHOST=localhost  # или внешний IP
-    - PASV_MIN_PORT=21100
-    - PASV_MAX_PORT=21110
-  ports:
-    - "${FTP_PORT}:${FTP_PORT}"
-    - "${PASV_MIN_PORT}-${PASV_MAX_PORT}:${PASV_MIN_PORT}-${PASV_MAX_PORT}"
+В `.env` (порты в `compose.yml` берутся отсюда же и публикуются один в один):
+
+```bash
+BIND_ADDRESS=192.168.1.10   # IP хоста в подсети касс
+PUBLICHOST=192.168.1.10     # его FTP сообщает кассе в ответе на PASV
+PASV_MIN_PORT=30000
+PASV_MAX_PORT=30009
 ```
+
+Касса подключается, но LIST/RETR зависают — `PUBLICHOST` не тот адрес, по которому касса видит хост, или пассивный диапазон закрыт фаерволом. Проверка PASV снаружи — в DEPLOYMENT.md, «Первый запуск».
 
 ---
 
@@ -212,26 +211,17 @@ make migrate-up
 
 ### 7. Переменная окружения не подставляется
 
-**Проблема:**
+**Проблема:** контейнер `etl` или `ftp-server` сразу выходит:
 ```
-Warning: The "PUBLICHOST" variable is not set. Defaulting to a blank string.
+missing required environment variables: PUBLICHOST, BIND_ADDRESS
 ```
 
-**Решение:**
+**Решение:** `compose.yml` подставляет пустые значения без предупреждений, обязательные проверяет приложение. Задать перечисленные переменные в `.env` (или Environment проекта в Arcane) и перезапустить:
 
 ```bash
-# Проверить .env файл
-cat .env | grep PUBLICHOST
-
-# Если переменной нет, добавить:
-echo "PUBLICHOST=localhost" >> .env
-
-# Перезапустить Docker Compose
-docker compose down
+grep -E '^(BIND_ADDRESS|PUBLICHOST)=' .env
 docker compose up -d
-
-# Проверить, что переменная подставилась
-docker compose config | grep PUBLICHOST
+docker compose config | grep -E 'BIND_ADDRESS|PUBLICHOST'   # значения подставились
 ```
 
 ---

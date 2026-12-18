@@ -14,6 +14,7 @@ import (
 	"github.com/user/go-frontol-loader/pkg/logger"
 	"github.com/user/go-frontol-loader/pkg/models"
 	"github.com/user/go-frontol-loader/pkg/operations"
+	"github.com/user/go-frontol-loader/pkg/pipeline"
 )
 
 // OperationType представляет тип операции.
@@ -305,10 +306,16 @@ func (s *Server) processQueueItem(item *QueueItem) {
 
 	switch item.OperationType {
 	case OperationTypeLoad:
-		if item.Trigger == TriggerSchedule && s.skipLoadedScheduledDate(ctx, item) {
-			break
+		runCtx := context.Background()
+		if item.Trigger == TriggerSchedule {
+			if s.skipLoadedScheduledDate(ctx, item) {
+				break
+			}
+			// Предпроверка выше идёт до блокировки папок: CLI мог загрузить дату,
+			// пока задача ждала. Папки, загруженные после постановки, пропускаются под блокировкой.
+			runCtx = pipeline.WithSkipFoldersLoadedSince(runCtx, item.CreatedAt)
 		}
-		s.runETLPipeline(item.OperationID, item.RequestID, item.Date, item.Trigger, log)
+		s.runETLPipeline(runCtx, item.OperationID, item.RequestID, item.Date, item.Trigger, log)
 	default:
 		now := time.Now()
 		s.trackOperation(ctx, operations.Record{

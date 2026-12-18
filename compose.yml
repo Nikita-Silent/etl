@@ -30,10 +30,13 @@ services:
       ftp-server: { condition: service_started }
     stop_grace_period: 40s
     mem_limit: ${ETL_MEM_LIMIT:-512m}
-    # Для касс и опроса из локальной подсети; наружу в интернет не пробрасывать
-    ports: ["${BIND_ADDRESS:-0.0.0.0}:${SERVER_PORT:-8080}:8080"]
+    # Для касс и опроса из локальной подсети; наружу в интернет не пробрасывать.
+    # BIND_ADDRESS обязателен (IP хоста в подсети касс): без него приложение не стартует,
+    # 127.0.0.1 здесь только чтобы compose разбирался без .env.
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${SERVER_PORT:-8080}:8080"]
     environment:
       <<: *db-env
+      BIND_ADDRESS: ${BIND_ADDRESS:-}
       # FTP — сервис ftp-server этого проекта, по внутренней сети
       FTP_HOST: ftp-server
       FTP_PORT: "21"
@@ -88,13 +91,14 @@ services:
     mem_limit: ${FTP_MEM_LIMIT:-256m}
     # Кассы в локальной подсети. Пассивные порты публикуются один в один: сервер сообщает их клиенту
     ports:
-      - "${BIND_ADDRESS:-0.0.0.0}:${FTP_PORT:-21}:21"
-      - "${BIND_ADDRESS:-0.0.0.0}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}"
+      - "${BIND_ADDRESS:-127.0.0.1}:${FTP_PORT:-21}:21"
+      - "${BIND_ADDRESS:-127.0.0.1}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}:${PASV_MIN_PORT:-30000}-${PASV_MAX_PORT:-30009}"
     environment:
       FTP_PORT: "21"
       FTP_USER: ${FTP_USER:-frontol}
       FTP_PASSWORD: ${FTP_PASSWORD:-}
-      # Адрес хоста в подсети касс для пассивного режима
+      BIND_ADDRESS: ${BIND_ADDRESS:-}
+      # Адрес хоста в подсети касс для пассивного режима (обязателен)
       PUBLICHOST: ${PUBLICHOST:-}
       PASV_MIN_PORT: ${PASV_MIN_PORT:-30000}
       PASV_MAX_PORT: ${PASV_MAX_PORT:-30009}

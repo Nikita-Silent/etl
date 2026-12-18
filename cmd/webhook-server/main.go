@@ -352,7 +352,7 @@ func main() {
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Загружаем конфигурацию
-	cfg, err := config.LoadConfig("WEBHOOK_BEARER_TOKEN")
+	cfg, err := config.LoadConfig("WEBHOOK_BEARER_TOKEN", "BIND_ADDRESS")
 	if err != nil {
 		slog.Error("Failed to load configuration",
 			"error", err.Error(),

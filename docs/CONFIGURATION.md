@@ -55,7 +55,8 @@ DB_SSLMODE=disable  # require для production
 
 | Переменная | Обязательно | По умолчанию | Описание |
 |------------|-------------|--------------|----------|
-| `PUBLICHOST` | ❌ Нет | `localhost` | Публичный hostname для FTP passive mode |
+| `PUBLICHOST` | ✅ Да (ftp-server) | - | IP, который FTP сообщает кассе в пассивном режиме (`PASV`); обычно равен `BIND_ADDRESS`. Только IP: `0.0.0.0`, `::` и имена не принимаются |
+| `BIND_ADDRESS` | ✅ Да (ftp-server, webhook-server) | - | IP хоста в подсети касс, на котором compose публикует порты. Только IP, не `0.0.0.0`/`::` |
 | `FTP_HOST` | ✅ Да | - | Hostname FTP сервера |
 | `FTP_PORT` | ❌ Нет | `21` | Порт FTP сервера |
 | `FTP_CONNECT_TIMEOUT_SECONDS` | ❌ Нет | `5` | Таймаут установления FTP соединения |
@@ -68,7 +69,8 @@ DB_SSLMODE=disable  # require для production
 **Пример:**
 
 ```bash
-PUBLICHOST=ftp.example.com  # или внешний IP
+BIND_ADDRESS=192.168.1.10
+PUBLICHOST=192.168.1.10
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
@@ -146,7 +148,7 @@ LOG_LEVEL=info
 | `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS` | ❌ Нет | `30` | Таймаут исходящего HTTP запроса с webhook отчетом |
 | `WEBHOOK_REPORT_RESULT_WAIT_SECONDS` | ❌ Нет | `5` | Сколько ждать готовый отчет после завершения pipeline before warning |
 | `WEBHOOK_BEARER_TOKEN` | ⚠️ Да, если не `WEBHOOK_AUTH_DISABLED=true` | - | Bearer token для авторизации API |
-| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. В `compose.dev.yml` (dev) по умолчанию `true` |
+| `WEBHOOK_AUTH_DISABLED` | ❌ Нет | `false` | Явное разрешение работать без авторизации. Если токен пустой и флаг не `true`, webhook-server не стартует. Для dev задать `true` в `.env` явно или указать токен: `compose.dev.yml` значение не подменяет |
 | `HTTP_READ_HEADER_TIMEOUT_SECONDS` | ❌ Нет | `5` | `http.Server` read header timeout |
 | `HTTP_READ_TIMEOUT_SECONDS` | ❌ Нет | `15` | `http.Server` read timeout |
 | `HTTP_WRITE_TIMEOUT_SECONDS` | ❌ Нет | `30` | `http.Server` write timeout |
@@ -175,11 +177,11 @@ TZ=Europe/Moscow
 
 | Переменная | По умолчанию | Описание |
 |------------|--------------|----------|
-| `BIND_ADDRESS` | `0.0.0.0` | Адрес хоста, на котором публикуются порты HTTP и FTP (подсеть касс; наружу в интернет не пробрасывать) |
+| `BIND_ADDRESS` | обязателен | IP хоста в подсети касс, на котором публикуются порты HTTP, FTP и пассивные. `127.0.0.1` в `compose.yml` — только чтобы файл разбирался без `.env`: без переменной приложение не стартует |
 | `SERVER_PORT` | `8080` | Порт HTTP **на хосте**; внутри контейнера сервер всегда слушает 8080 |
 | `FTP_PORT` | `21` | Порт FTP **на хосте**; внутри сети `etl` ходит на `ftp-server:21` |
 | `PASV_MIN_PORT`/`PASV_MAX_PORT` | `30000`/`30009` | Пассивные порты FTP, публикуются один в один |
-| `PUBLICHOST` | пусто | IP хоста в подсети касс, который FTP сообщает в пассивном режиме |
+| `PUBLICHOST` | обязателен | IP, который FTP сообщает кассе в пассивном режиме; обычно равен `BIND_ADDRESS` |
 | `TZ` | `Europe/Moscow` | Зона для `etl` и `ftp-server` |
 | `ETL_MEM_LIMIT`/`FTP_MEM_LIMIT` | `512m`/`256m` | Лимиты памяти контейнеров |
 | `ETL_IMAGE_TAG` | `local` | Тег локально собранного образа `frontol-etl` |
@@ -188,7 +190,7 @@ TZ=Europe/Moscow
 
 ## Поведение валидации
 
-- Обязательные переменные `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, а у webhook-server ещё `WEBHOOK_BEARER_TOKEN` (если не `WEBHOOK_AUTH_DISABLED=true`), проверяются при старте разом: процесс выходит с ошибкой `missing required environment variables: ...` и перечнем всех незаданных.
+- Обязательные переменные `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `FTP_USER`, `FTP_PASSWORD`, `KASSA_STRUCTURE`, у webhook-server ещё `BIND_ADDRESS` и `WEBHOOK_BEARER_TOKEN` (если не `WEBHOOK_AUTH_DISABLED=true`), у ftp-server — `FTP_PASSWORD`, `PUBLICHOST`, `BIND_ADDRESS`, проверяются при старте разом: процесс выходит с ошибкой `missing required environment variables: ...` и перечнем всех незаданных.
 - `KASSA_STRUCTURE` обязателен и больше не имеет fallback структуры по умолчанию.
 - Пустые коды касс, пустые папки и битые группы в `KASSA_STRUCTURE` приводят к ошибке startup.
 - Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
@@ -258,7 +260,8 @@ DB_NAME=kassa_db
 DB_SSLMODE=disable
 
 # FTP
-PUBLICHOST=localhost
+BIND_ADDRESS=127.0.0.1
+PUBLICHOST=127.0.0.1
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
@@ -306,7 +309,8 @@ DB_NAME=kassa_production
 DB_SSLMODE=require  # Обязательно SSL в production
 
 # FTP (production FTP server)
-PUBLICHOST=ftp.prod.example.com
+BIND_ADDRESS=192.168.1.10   # IP хоста в подсети касс
+PUBLICHOST=192.168.1.10
 FTP_HOST=ftp.prod.example.com
 FTP_PORT=21
 FTP_USER=frontol_prod
@@ -355,7 +359,8 @@ DB_NAME=kassa_test
 DB_SSLMODE=disable
 
 # FTP (local test server)
-PUBLICHOST=localhost
+BIND_ADDRESS=127.0.0.1
+PUBLICHOST=127.0.0.1
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol

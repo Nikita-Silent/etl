@@ -50,8 +50,7 @@ type WebhookReport struct {
 }
 
 // runETLPipeline запускает ETL pipeline и отправляет отчет.
-func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Trigger, log *logger.Logger) {
-	ctx := context.Background()
+func (s *Server) runETLPipeline(ctx context.Context, operationID, requestID, date string, trigger Trigger, log *logger.Logger) {
 	startTime := time.Now()
 	report := &WebhookReport{
 		RequestID: requestID,

@@ -92,7 +92,7 @@ dev:
 
 # Health check
 health:
-	@PORT=$${SERVER_PORT:-8080}; curl -fsS http://localhost:$$PORT/api/health
+	@PORT=$${SERVER_PORT:-8080}; curl -fsS http://$${BIND_ADDRESS:-127.0.0.1}:$$PORT/api/health
 
 # Open shell in etl container
 shell:
@@ -104,7 +104,7 @@ shell:
 
 # Trigger ETL via webhook for yesterday (empty body = yesterday)
 etl-webhook:
-	curl -X POST http://localhost:$${SERVER_PORT:-8080}/api/load \
+	curl -X POST http://$${BIND_ADDRESS:-127.0.0.1}:$${SERVER_PORT:-8080}/api/load \
 		-H "Authorization: Bearer $${WEBHOOK_BEARER_TOKEN}" \
 		-H 'Content-Type: application/json' \
 		-d '{}' \
@@ -113,7 +113,7 @@ etl-webhook:
 # Trigger ETL via webhook for specific date
 etl-webhook-date:
 	@if [ -z "$(DATE)" ]; then echo "Usage: make etl-webhook-date DATE=YYYY-MM-DD"; exit 1; fi
-	curl -X POST http://localhost:$${SERVER_PORT:-8080}/api/load \
+	curl -X POST http://$${BIND_ADDRESS:-127.0.0.1}:$${SERVER_PORT:-8080}/api/load \
 		-H "Authorization: Bearer $${WEBHOOK_BEARER_TOKEN}" \
 		-H 'Content-Type: application/json' \
 		-d '{"date": "$(DATE)"}' \

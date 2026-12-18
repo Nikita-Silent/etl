@@ -123,9 +123,11 @@ func TestDatesNeedingLoad(t *testing.T) {
 
 	ctx := context.Background()
 	prefix := fmt.Sprintf("op_dates_needing_%d_", time.Now().UnixNano())
-	t.Cleanup(func() {
+	// defer, не t.Cleanup: Cleanup выполнился бы после pool.Close, строки оставались бы
+	// и ломали повторный прогон на той же БД (запрос считает попытки по дате).
+	defer func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM etl_operation_runs WHERE operation_id LIKE $1`, prefix+"%")
-	})
+	}()
 
 	now := time.Now()
 	seq := 0

@@ -29,7 +29,8 @@ ETL pipeline for processing Frontol 6 export files and loading them into Postgre
 ## 🚀 Quick Start (Docker / Arcane)
 
 Production runs in Arcane: Projects → Create Project → From Git Repo (this repository,
-`compose.yml`), Environment from `.env.example`, Build & Deploy. PostgreSQL is external
+`compose.yml`, Sync Files for the whole repository: the image is built from it), Environment
+from `.env.example`, Build & Deploy. PostgreSQL is external
 (`DB_HOST`/`DB_PORT`). Details: `docs/infrastructure/DEPLOYMENT.md`.
 
 Without Arcane, from the repository root:
@@ -39,17 +40,18 @@ Without Arcane, from the repository root:
 git pull
 
 # 2. Setup env (first run only): fill the (!) variables — DB_HOST, DB_USER,
-#    DB_PASSWORD, FTP_PASSWORD, KASSA_STRUCTURE, WEBHOOK_BEARER_TOKEN
+#    DB_PASSWORD, FTP_PASSWORD, KASSA_STRUCTURE, WEBHOOK_BEARER_TOKEN,
+#    BIND_ADDRESS and PUBLICHOST (host LAN IP in the kassa subnet; ports are published there only)
 cp .env.example .env
 
 # 3. Build and start (etl applies migrations on start; missing variables are listed and it exits)
 docker compose up -d --build
 
 # Health check
-curl http://localhost:8080/api/health
+curl http://<BIND_ADDRESS>:<SERVER_PORT>/api/health
 
 # Trigger ETL manually (any past date; the scheduler loads yesterday itself)
-curl -X POST http://localhost:8080/api/load \
+curl -X POST http://<BIND_ADDRESS>:<SERVER_PORT>/api/load \
   -H "Authorization: Bearer <WEBHOOK_BEARER_TOKEN>" \
   -H 'Content-Type: application/json' \
   -d '{"date": "2024-12-18"}'

@@ -595,3 +595,31 @@ func TestLoadConfigListsAllMissingRequired(t *testing.T) {
 		t.Fatalf("LoadConfig() err = %v, want token not required when auth is disabled", err)
 	}
 }
+
+// Без адреса публикации и PASV-адреса FTP-сервер не стартует; 0.0.0.0 не принимается.
+func TestLoadFTPConfigRequiresHostAddresses(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("FTP_PASSWORD", "")
+	t.Setenv("PUBLICHOST", "")
+	t.Setenv("BIND_ADDRESS", "")
+	_, err := LoadFTPConfig()
+	want := "missing required environment variables: FTP_PASSWORD, PUBLICHOST, BIND_ADDRESS"
+	if err == nil || err.Error() != want {
+		t.Fatalf("LoadFTPConfig() err = %v, want %q", err, want)
+	}
+
+	t.Setenv("FTP_PASSWORD", "pass")
+	for _, bad := range []string{"0.0.0.0", "::", "ftp.local"} {
+		t.Setenv("PUBLICHOST", "192.168.1.10")
+		t.Setenv("BIND_ADDRESS", bad)
+		if _, err := LoadFTPConfig(); err == nil || !strings.Contains(err.Error(), "BIND_ADDRESS") {
+			t.Fatalf("BIND_ADDRESS=%q: err = %v, want rejection", bad, err)
+		}
+	}
+
+	t.Setenv("BIND_ADDRESS", "192.168.1.10")
+	cfg, err := LoadFTPConfig()
+	if err != nil || cfg.PublicHost != "192.168.1.10" {
+		t.Fatalf("LoadFTPConfig() = %+v, %v", cfg, err)
+	}
+}

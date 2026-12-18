@@ -24,8 +24,19 @@ type fileLoader interface {
 	LoadFileData(ctx context.Context, transactions models.ParsedTransactions) error
 	LoadFileDataWithState(ctx context.Context, fileState *models.FileLoadState, transactions models.ParsedTransactions) error
 	GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error)
+	FolderLoadedSince(ctx context.Context, sourceFolder, requestedDate string, since time.Time) (bool, error)
+	TouchFileLoadState(ctx context.Context, logicalKey string) error
 	GetFileParseFailure(ctx context.Context, logicalKey, contentHash string) (*models.FileParseFailure, error)
 	RecordFileParseFailure(ctx context.Context, failure models.FileParseFailure) error
+}
+
+type skipLoadedSinceKey struct{}
+
+// WithSkipFoldersLoadedSince makes Run skip a folder that another run (CLI or
+// webhook) loaded for the same date after since. Checked under the folder lock,
+// so a scheduled run waiting on that lock does not re-request a loaded date.
+func WithSkipFoldersLoadedSince(ctx context.Context, since time.Time) context.Context {
+	return context.WithValue(ctx, skipLoadedSinceKey{}, since)
 }
 
 type PipelineStatus string
@@ -476,6 +487,27 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 	result.Detail.LockWait = lockWait.String()
 	result.Detail.Status = "lock_acquired"
 
+	if since, ok := ctx.Value(skipLoadedSinceKey{}).(time.Time); ok {
+		loaded, err := loader.FolderLoadedSince(ctx, sourceFolder, date, since)
+		switch {
+		case err != nil:
+			// Загрузка идемпотентна: при сомнении грузим.
+			logger.WarnContext(ctx, "Failed to recheck folder load state under lock, loading it",
+				"source_folder", sourceFolder,
+				"error", err.Error(),
+				"event", "folder_recheck_failed",
+			)
+		case loaded:
+			result.Detail.Status = "already_loaded"
+			logger.InfoContext(ctx, "Folder already loaded for this date by another run, skipping",
+				"source_folder", sourceFolder,
+				"date", date,
+				"event", "folder_already_loaded",
+			)
+			return result
+		}
+	}
+
 	deletedResponses, err := cleanupFolderPath(ctx, ftpClient, folder.ResponsePath, sourceFolder, "response", logger)
 	if err != nil {
 		recordError("response_cleanup_failed", "", folder.ResponsePath, err)
@@ -722,6 +754,14 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		)
 		if err := finalizeFile(ctx, ftpClient, remotePath, logger); err != nil {
 			return outcome, newStagedFileError("file_finalize_error", err)
+		}
+		// Отметка для плановой задачи, ждущей эту папку: дата подтверждена этим запуском.
+		if err := loader.TouchFileLoadState(ctx, logicalKey); err != nil {
+			logger.WarnContext(ctx, "Failed to mark unchanged file as confirmed",
+				"file", filename,
+				"error", err.Error(),
+				"event", "file_state_touch_failed",
+			)
 		}
 		outcome.Recovered = true
 		return outcome, nil

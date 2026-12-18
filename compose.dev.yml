@@ -10,7 +10,6 @@ services:
       MAX_RETRIES: "1"
       WAIT_DELAY_MINUTES: "1"
       # В разработке разрешаем запуск без токена
-      WEBHOOK_AUTH_DISABLED: ${WEBHOOK_AUTH_DISABLED:-true}
 
   tools:
     image: frontol-etl-tools:local

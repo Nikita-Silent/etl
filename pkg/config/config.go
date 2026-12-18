@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strconv"
@@ -20,18 +21,35 @@ var requiredEnv = []string{"DB_HOST", "DB_USER", "DB_PASSWORD", "FTP_USER", "FTP
 // передаёт их пустыми строками, и сервис должен выйти с полным списком, а не по одной.
 // WEBHOOK_BEARER_TOKEN из extra не нужен при WEBHOOK_AUTH_DISABLED=true.
 func checkRequiredEnv(extra []string) error {
+	return requireEnv(append(slices.Clone(requiredEnv), extra...))
+}
+
+// hostIPEnv — адреса публикации портов: только конкретный IP хоста,
+// 0.0.0.0/:: открыли бы порты на всех интерфейсах.
+var hostIPEnv = map[string]bool{"BIND_ADDRESS": true, "PUBLICHOST": true}
+
+// requireEnv перечисляет все незаданные переменные одной ошибкой.
+func requireEnv(keys []string) error {
 	authDisabled, _ := strconv.ParseBool(os.Getenv("WEBHOOK_AUTH_DISABLED"))
-	var missing []string
-	for _, key := range append(slices.Clone(requiredEnv), extra...) {
+	var missing, invalid []string
+	for _, key := range keys {
 		if key == "WEBHOOK_BEARER_TOKEN" && authDisabled {
 			continue
 		}
-		if strings.TrimSpace(os.Getenv(key)) == "" {
+		value := strings.TrimSpace(os.Getenv(key))
+		if value == "" {
 			missing = append(missing, key)
+			continue
+		}
+		if ip := net.ParseIP(value); hostIPEnv[key] && (ip == nil || ip.IsUnspecified()) {
+			invalid = append(invalid, fmt.Sprintf("%s=%q", key, value))
 		}
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+	if len(invalid) > 0 {
+		return fmt.Errorf("must be the host LAN IP address, not 0.0.0.0/:: or a name: %s", strings.Join(invalid, ", "))
 	}
 	return nil
 }
@@ -541,8 +559,8 @@ func LoadFTPConfig() (*FTPConfig, error) {
 	if config.FTPUser == "" {
 		return nil, fmt.Errorf("FTP_USER is required")
 	}
-	if config.FTPPassword == "" {
-		return nil, fmt.Errorf("FTP_PASSWORD is required")
+	if err := requireEnv([]string{"FTP_PASSWORD", "PUBLICHOST", "BIND_ADDRESS"}); err != nil {
+		return nil, err
 	}
 
 	return config, nil

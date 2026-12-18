@@ -181,6 +181,32 @@ func (l *Loader) loadFileData(ctx context.Context, fileState *models.FileLoadSta
 	return fmt.Errorf("failed after %d retries: %w", l.policy.maxRetries, lastErr)
 }
 
+// TouchFileLoadState marks an unchanged file as confirmed loaded now, so
+// FolderLoadedSince sees a run that found the same content.
+func (l *Loader) TouchFileLoadState(ctx context.Context, logicalKey string) error {
+	if _, err := l.db.Exec(ctx, `UPDATE etl_file_load_state SET updated_at = NOW() WHERE logical_key = $1`, logicalKey); err != nil {
+		return fmt.Errorf("touch file load state: %w", err)
+	}
+	return nil
+}
+
+// FolderLoadedSince reports whether some file of sourceFolder was loaded for
+// requestedDate after since (by any process: webhook-server or CLI).
+// shortcut: since is app time, updated_at is DB NOW(); clock skew between hosts shifts the window by the skew, upgrade to a DB timestamp if hosts drift.
+func (l *Loader) FolderLoadedSince(ctx context.Context, sourceFolder, requestedDate string, since time.Time) (bool, error) {
+	var loaded bool
+	err := l.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM etl_file_load_state
+			WHERE source_folder = $1 AND requested_date = $2::date AND updated_at > $3
+		)
+	`, sourceFolder, requestedDate, since).Scan(&loaded)
+	if err != nil {
+		return false, fmt.Errorf("query folder load state: %w", err)
+	}
+	return loaded, nil
+}
+
 func (l *Loader) GetFileLoadState(ctx context.Context, logicalKey string) (*models.FileLoadState, error) {
 	if logicalKey == "" {
 		return nil, nil
