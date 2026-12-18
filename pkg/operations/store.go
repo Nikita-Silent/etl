@@ -29,7 +29,7 @@ const (
 
 const terminalStatusRank = 4
 
-// statusRankSQL — SQL-аналог statusRank для выражения %s.
+// statusRankSQL — ранг статуса для выражения column: started < queued < processing < timeout_reported < терминальные. Статус не понижается.
 func statusRankSQL(column string) string {
 	return fmt.Sprintf(`(CASE %s WHEN '%s' THEN 0 WHEN '%s' THEN 1 WHEN '%s' THEN 2 WHEN '%s' THEN 3 ELSE %d END)`,
 		column, StatusStarted, StatusQueued, StatusProcessing, StatusTimeoutReported, terminalStatusRank)
