@@ -85,7 +85,7 @@ func TestPoolConcurrentSubmit(t *testing.T) {
 	taskCount := 50
 	var counter int64
 
-	for i := 0; i < taskCount; i++ {
+	for range taskCount {
 		err := pool.Submit(ctx, func() error {
 			atomic.AddInt64(&counter, 1)
 			time.Sleep(time.Millisecond * 10)
@@ -108,15 +108,15 @@ func TestPoolMaxConcurrency(t *testing.T) {
 	pool := NewPool(maxWorkers)
 	ctx := context.Background()
 
-	var activeTasks int64
+	var activeTasks atomic.Int64
 	var maxConcurrent int64
 	var mu sync.Mutex
 
 	taskCount := 10
 
-	for i := 0; i < taskCount; i++ {
+	for range taskCount {
 		err := pool.Submit(ctx, func() error {
-			current := atomic.AddInt64(&activeTasks, 1)
+			current := activeTasks.Add(1)
 
 			mu.Lock()
 			if current > maxConcurrent {
@@ -125,7 +125,7 @@ func TestPoolMaxConcurrency(t *testing.T) {
 			mu.Unlock()
 
 			time.Sleep(time.Millisecond * 50)
-			atomic.AddInt64(&activeTasks, -1)
+			activeTasks.Add(-1)
 			return nil
 		})
 		if err != nil {
@@ -172,7 +172,7 @@ func TestPoolWait(t *testing.T) {
 	completed := make([]bool, taskCount)
 	var mu sync.Mutex
 
-	for i := 0; i < taskCount; i++ {
+	for i := range taskCount {
 		idx := i
 		err := pool.Submit(ctx, func() error {
 			time.Sleep(time.Millisecond * 10)
@@ -217,7 +217,7 @@ func TestPoolSubmitMany(t *testing.T) {
 	var counter int64
 	tasks := make([]func() error, taskCount)
 
-	for i := 0; i < taskCount; i++ {
+	for i := range taskCount {
 		tasks[i] = func() error {
 			atomic.AddInt64(&counter, 1)
 			return nil
@@ -298,7 +298,7 @@ func TestPoolRaceConditions(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(taskCount)
 
-	for i := 0; i < taskCount; i++ {
+	for range taskCount {
 		go func() {
 			defer wg.Done()
 			err := pool.Submit(ctx, func() error {

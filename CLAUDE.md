@@ -129,7 +129,7 @@ The core `pipeline.Run()` function orchestrates a 4-step sequence:
 
 1. **Clear Request Folders** - Removes old request.txt files from all kassa folders
 2. **Send Requests** - Generates date-specific request.txt files (`DATE_FROM=YYYY-MM-DD;DATE_TO=YYYY-MM-DD`) and uploads to FTP
-3. **Wait for Responses** - Configurable delay (default 1 minute) for Frontol systems to generate export files
+3. **Wait for Responses** - Polls the response folder every `RESPONSE_POLL_INTERVAL_SECONDS` (default 10s) until the file set is non-empty and unchanged across two polls, at most `WAIT_DELAY_MINUTES` (default 1 minute)
 4. **Process Files** - Downloads, parses, and loads files in parallel using goroutines with mutex-protected FTP operations
 
 Key characteristics:
@@ -226,6 +226,7 @@ Key interfaces enable testing with mocks:
 - Goroutines for parallel file downloads/parsing
 - `sync.Mutex` protects FTP client (connections not concurrent-safe)
 - `sync.WaitGroup` for goroutine coordination
+- Per-folder lock: in-process mutex + PostgreSQL session advisory lock (`pkg/pipeline/folder_lock.go`), so webhook-server and CLI loader never process the same kassa folder concurrently
 
 **Webhook Server**:
 - Sequential operation queues prevent race conditions
@@ -244,6 +245,7 @@ Important:
 - `WEBHOOK_BEARER_TOKEN` - Optional API authentication (empty = disabled)
 - `WEBHOOK_REPORT_URL` - Optional webhook for ETL completion reports
 - `WEBHOOK_TIMEOUT_MINUTES` - Report timeout (0 = wait forever)
+- `SCHEDULE_TIME` - `HH:MM` (in `TZ`) for the built-in daily load of yesterday (`cmd/webhook-server/scheduler.go`); empty = disabled
 
 ### File Processing Details
 
@@ -289,10 +291,10 @@ bd close <id>
 
 ### CI/CD Pipeline
 
-GitHub Actions workflow (`.github/workflows/ci.yml`) runs:
-1. **Test Job**: go vet, unit tests with race detection, integration tests with PostgreSQL
-2. **Lint Job**: golangci-lint with custom configuration
-3. **Build Job**: Compiles all 12 binaries (webhook-server, loader, migrate, check-missing, clear-db, ftp-check, ftp-server, restore-raw-data, etc.)
-4. **Docker Job**: Validates Docker image build and docker-compose config
+GitHub Actions workflow (`.github/workflows/ci.yml`) runs two jobs on the self-hosted runner `[self-hosted, etl]`:
+1. **checks** — `make ci`: `gofmt` check, `go vet` (incl. `-tags=integration`), `go build ./...`, `scripts/check-go-version.sh` (Dockerfile golang tag == go.mod toolchain), golangci-lint, `go test -race ./...`, govulncheck
+2. **integration** — PostgreSQL service container (random host port): migrations up → step -1 (version must drop by one, not dirty) → up → down → up, then `make test-integration-db` (all `integration`-tagged tests in `pkg/` and `tests/integration/`; fails if any test is skipped)
 
-Integration tests use `docker-compose.test.yml` with PostgreSQL on port 5433.
+No images or binaries are published anywhere. A release is a git tag `vX.Y.Z`; prod builds the image from the tag (see docs/infrastructure/DEPLOYMENT.md).
+
+Locally, integration tests use `docker-compose.test.yml` with PostgreSQL on port 5433.

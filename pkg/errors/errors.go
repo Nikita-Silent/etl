@@ -3,6 +3,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"maps"
 )
 
 // ErrorCode represents a categorized error code
@@ -48,10 +49,10 @@ const (
 
 // AppError represents a structured application error
 type AppError struct {
-	Code    ErrorCode              // Error code for categorization
-	Message string                 // Human-readable error message
-	Cause   error                  // Underlying error (for wrapping)
-	Context map[string]interface{} // Additional context data
+	Code    ErrorCode      // Error code for categorization
+	Message string         // Human-readable error message
+	Cause   error          // Underlying error (for wrapping)
+	Context map[string]any // Additional context data
 }
 
 // New creates a new AppError
@@ -59,16 +60,16 @@ func New(code ErrorCode, message string) *AppError {
 	return &AppError{
 		Code:    code,
 		Message: message,
-		Context: make(map[string]interface{}),
+		Context: make(map[string]any),
 	}
 }
 
 // Newf creates a new AppError with formatted message
-func Newf(code ErrorCode, format string, args ...interface{}) *AppError {
+func Newf(code ErrorCode, format string, args ...any) *AppError {
 	return &AppError{
 		Code:    code,
 		Message: fmt.Sprintf(format, args...),
-		Context: make(map[string]interface{}),
+		Context: make(map[string]any),
 	}
 }
 
@@ -78,17 +79,17 @@ func Wrap(code ErrorCode, message string, cause error) *AppError {
 		Code:    code,
 		Message: message,
 		Cause:   cause,
-		Context: make(map[string]interface{}),
+		Context: make(map[string]any),
 	}
 }
 
 // Wrapf wraps an existing error with a formatted message
-func Wrapf(code ErrorCode, cause error, format string, args ...interface{}) *AppError {
+func Wrapf(code ErrorCode, cause error, format string, args ...any) *AppError {
 	return &AppError{
 		Code:    code,
 		Message: fmt.Sprintf(format, args...),
 		Cause:   cause,
-		Context: make(map[string]interface{}),
+		Context: make(map[string]any),
 	}
 }
 
@@ -116,27 +117,25 @@ func (e *AppError) Is(target error) bool {
 }
 
 // WithContext adds context data to the error
-func (e *AppError) WithContext(key string, value interface{}) *AppError {
+func (e *AppError) WithContext(key string, value any) *AppError {
 	if e.Context == nil {
-		e.Context = make(map[string]interface{})
+		e.Context = make(map[string]any)
 	}
 	e.Context[key] = value
 	return e
 }
 
 // WithContextMap adds multiple context values
-func (e *AppError) WithContextMap(ctx map[string]interface{}) *AppError {
+func (e *AppError) WithContextMap(ctx map[string]any) *AppError {
 	if e.Context == nil {
-		e.Context = make(map[string]interface{})
+		e.Context = make(map[string]any)
 	}
-	for k, v := range ctx {
-		e.Context[k] = v
-	}
+	maps.Copy(e.Context, ctx)
 	return e
 }
 
 // GetContext returns the context data
-func (e *AppError) GetContext() map[string]interface{} {
+func (e *AppError) GetContext() map[string]any {
 	return e.Context
 }
 
@@ -157,8 +156,7 @@ func (e *AppError) IsRetryable() bool {
 
 // IsCode checks if the error has a specific code
 func IsCode(err error, code ErrorCode) bool {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*AppError](err); ok {
 		return appErr.Code == code
 	}
 	return false
@@ -166,8 +164,7 @@ func IsCode(err error, code ErrorCode) bool {
 
 // GetCode extracts the error code from an error
 func GetCode(err error) ErrorCode {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*AppError](err); ok {
 		return appErr.Code
 	}
 	return ErrCodeInternal
@@ -175,17 +172,15 @@ func GetCode(err error) ErrorCode {
 
 // IsRetryable checks if an error is retryable
 func IsRetryable(err error) bool {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*AppError](err); ok {
 		return appErr.IsRetryable()
 	}
 	return false
 }
 
 // GetContext extracts context from an error
-func GetContext(err error) map[string]interface{} {
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+func GetContext(err error) map[string]any {
+	if appErr, ok := errors.AsType[*AppError](err); ok {
 		return appErr.GetContext()
 	}
 	return nil

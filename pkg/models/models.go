@@ -31,7 +31,8 @@ type Config struct {
 	BatchSize             int
 	MaxRetries            int
 	RetryDelay            time.Duration
-	WaitDelayMinutes      time.Duration
+	WaitDelayMinutes      time.Duration // Максимальное ожидание ответа кассы
+	ResponsePollInterval  time.Duration // Интервал опроса папки ответов
 	PipelineLoadTimeout   time.Duration
 	CLIRunTimeout         time.Duration
 	OperationStaleTimeout time.Duration
@@ -47,11 +48,13 @@ type Config struct {
 	WebhookReportHTTPTimeout       time.Duration
 	WebhookReportResultWaitTimeout time.Duration
 	WebhookBearerToken             string // Bearer token for webhook authorization
+	WebhookAuthDisabled            bool   // Explicit opt-out: allow running without bearer token
 	HTTPReadHeaderTimeout          time.Duration
 	HTTPReadTimeout                time.Duration
 	HTTPWriteTimeout               time.Duration
 	HTTPIdleTimeout                time.Duration
 	ShutdownTimeout                time.Duration // Graceful shutdown timeout (default: 30 seconds)
+	ScheduleTime                   string        // HH:MM local time for the daily load of yesterday (empty = disabled)
 }
 
 // KassaFolder represents a kassa folder structure
@@ -320,6 +323,19 @@ type FileLoadState struct {
 	ContentHash         string             `json:"content_hash"`
 	TransactionManifest map[string][]int64 `json:"transaction_manifest,omitempty"`
 	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
+// FileParseFailure — запись карантина для файла, который не удалось распарсить.
+type FileParseFailure struct {
+	LogicalKey    string
+	ContentHash   string
+	RemotePath    string
+	RequestedDate string
+	SourceFolder  string
+	LastError     string
+	Attempts      int
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
 }
 
 // ProcessingStats represents processing statistics

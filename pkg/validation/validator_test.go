@@ -8,7 +8,7 @@ import (
 func TestRequiredValidator(t *testing.T) {
 	tests := []struct {
 		name      string
-		value     interface{}
+		value     any
 		wantError bool
 	}{
 		{
@@ -51,7 +51,7 @@ func TestRequiredValidator(t *testing.T) {
 func TestDateFormatValidator(t *testing.T) {
 	tests := []struct {
 		name      string
-		value     interface{}
+		value     any
 		format    string
 		wantError bool
 	}{
@@ -109,7 +109,7 @@ func TestNotInFutureValidator(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		value     interface{}
+		value     any
 		format    string
 		wantError bool
 	}{
@@ -163,7 +163,7 @@ func TestNotInFutureValidator(t *testing.T) {
 func TestKassaCodeValidator(t *testing.T) {
 	tests := []struct {
 		name      string
-		value     interface{}
+		value     any
 		wantError bool
 	}{
 		{
@@ -207,7 +207,7 @@ func TestCompositeValidator(t *testing.T) {
 	tests := []struct {
 		name       string
 		validators []Validator
-		value      interface{}
+		value      any
 		wantError  bool
 	}{
 		{

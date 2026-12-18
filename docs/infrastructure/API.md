@@ -459,7 +459,7 @@ DB_SSLMODE=disable  # или require для production
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -492,6 +492,8 @@ WAIT_DELAY_MINUTES=1
 ## 📝 Примеры использования
 
 ### Сценарий 1: Автоматизированный ETL через cron
+
+> Для ежедневной загрузки за вчера проще включить встроенный планировщик (`SCHEDULE_TIME`, см. [CONFIGURATION.md](../CONFIGURATION.md)). Внешний cron нужен, только если он выключен.
 
 ```bash
 #!/bin/bash

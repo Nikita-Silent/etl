@@ -176,7 +176,7 @@ func TestWithContext(t *testing.T) {
 
 func TestWithContextMap(t *testing.T) {
 	err := New(ErrCodeParseInvalid, "parse failed")
-	ctx := map[string]interface{}{
+	ctx := map[string]any{
 		"line":   42,
 		"column": 10,
 		"file":   "data.txt",
@@ -410,10 +410,10 @@ func TestErrorChaining(t *testing.T) {
 
 func TestContextImmutability(t *testing.T) {
 	err := New(ErrCodeValidation, "validation failed")
-	err.WithContext("field", "email")
+	_ = err.WithContext("field", "email")
 
 	// Context should be mutable through the same reference
-	err.WithContext("value", "invalid@")
+	_ = err.WithContext("value", "invalid@")
 
 	if len(err.Context) != 2 {
 		t.Errorf("context length = %d, want 2", len(err.Context))
@@ -428,7 +428,7 @@ func TestNilContextHandling(t *testing.T) {
 	}
 
 	// WithContext should initialize nil context
-	err.WithContext("key", "value")
+	_ = err.WithContext("key", "value")
 	if err.Context == nil {
 		t.Error("WithContext should initialize nil context")
 	}
@@ -442,7 +442,7 @@ func TestNilContextHandling(t *testing.T) {
 		Message: "test2",
 		Context: nil,
 	}
-	err2.WithContextMap(map[string]interface{}{"foo": "bar"})
+	_ = err2.WithContextMap(map[string]any{"foo": "bar"})
 	if err2.Context == nil {
 		t.Error("WithContextMap should initialize nil context")
 	}

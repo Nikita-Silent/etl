@@ -11,7 +11,7 @@
 ### 1. Установленное ПО
 
 ```bash
-# Проверка Go версии (должна быть >= 1.24)
+# Проверка Go версии (должна быть >= 1.27)
 go version
 
 # Проверка Docker и Docker Compose
@@ -139,7 +139,8 @@ make test-bench
 # Комбо: форматирование + линтер + тесты
 make check
 
-# CI gate: lint + focused regression + race on critical packages
+# CI gate: gofmt check + vet (вкл. integration tag) + проверка версии Go
+# в Dockerfile + golangci-lint + go test -race ./... + govulncheck
 make ci
 ```
 
@@ -458,7 +459,14 @@ LIMIT 10;
 ```bash
 # Требуют запущенные сервисы (БД, FTP)
 INTEGRATION_TEST=true make test-integration
+
+# То же, что в CI: БД из docker-compose.test.yml (порт 5433, TEST_DB_* env),
+# падает, если хоть один тест пропущен
+docker-compose -f docker-compose.test.yml up -d
+make test-integration-db
 ```
+
+> Интеграционные тесты берут БД только из `TEST_DB_*` (по умолчанию `localhost:5433`), `DB_*` не читают.
 
 **Что тестируется:**
 - ✅ Подключение к PostgreSQL
@@ -556,7 +564,7 @@ go run test_validator.go
 
 ### Базовые проверки
 
-- [ ] Go версия >= 1.24
+- [ ] Go версия >= 1.27
 - [ ] Все бинарники компилируются без ошибок
 - [ ] `make fmt` не вносит изменений
 - [ ] `make lint` проходит без ошибок

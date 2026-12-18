@@ -53,6 +53,10 @@ func LoadConfig() (*models.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	responsePollIntervalSeconds, err := loader.getEnvAsIntStrict("RESPONSE_POLL_INTERVAL_SECONDS", int(models.DefaultResponsePollInterval/time.Second))
+	if err != nil {
+		return nil, err
+	}
 	pipelineLoadTimeoutMinutes, err := loader.getEnvAsIntStrict("PIPELINE_LOAD_TIMEOUT_MINUTES", int(models.DefaultPipelineLoadTimeout/time.Minute))
 	if err != nil {
 		return nil, err
@@ -82,6 +86,10 @@ func LoadConfig() (*models.Config, error) {
 		return nil, err
 	}
 	webhookReportResultWaitSeconds, err := loader.getEnvAsIntStrict("WEBHOOK_REPORT_RESULT_WAIT_SECONDS", int(models.DefaultWebhookReportResultWaitTimeout/time.Second))
+	if err != nil {
+		return nil, err
+	}
+	webhookAuthDisabled, err := loader.getEnvAsBoolStrict("WEBHOOK_AUTH_DISABLED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +145,7 @@ func LoadConfig() (*models.Config, error) {
 		MaxRetries:            maxRetries,
 		RetryDelay:            time.Duration(retryDelaySeconds) * time.Second,
 		WaitDelayMinutes:      time.Duration(waitDelayMinutes) * time.Minute,
+		ResponsePollInterval:  time.Duration(responsePollIntervalSeconds) * time.Second,
 		PipelineLoadTimeout:   time.Duration(pipelineLoadTimeoutMinutes) * time.Minute,
 		CLIRunTimeout:         time.Duration(cliRunTimeoutMinutes) * time.Minute,
 		OperationStaleTimeout: time.Duration(operationStaleTimeoutMinutes) * time.Minute,
@@ -152,11 +161,13 @@ func LoadConfig() (*models.Config, error) {
 		WebhookReportHTTPTimeout:       time.Duration(webhookReportHTTPTimeoutSeconds) * time.Second,
 		WebhookReportResultWaitTimeout: time.Duration(webhookReportResultWaitSeconds) * time.Second,
 		WebhookBearerToken:             loader.getEnv("WEBHOOK_BEARER_TOKEN", ""),
+		WebhookAuthDisabled:            webhookAuthDisabled,
 		HTTPReadHeaderTimeout:          time.Duration(httpReadHeaderTimeoutSeconds) * time.Second,
 		HTTPReadTimeout:                time.Duration(httpReadTimeoutSeconds) * time.Second,
 		HTTPWriteTimeout:               time.Duration(httpWriteTimeoutSeconds) * time.Second,
 		HTTPIdleTimeout:                time.Duration(httpIdleTimeoutSeconds) * time.Second,
 		ShutdownTimeout:                time.Duration(shutdownTimeoutSeconds) * time.Second,
+		ScheduleTime:                   loader.getEnv("SCHEDULE_TIME", ""),
 	}
 
 	// Validate configuration
@@ -230,6 +241,9 @@ func ValidateConfig(cfg *models.Config) error {
 	if cfg.WaitDelayMinutes < 0 {
 		return fmt.Errorf("WAIT_DELAY_MINUTES must be non-negative, got %v", cfg.WaitDelayMinutes)
 	}
+	if cfg.ResponsePollInterval < 0 {
+		return fmt.Errorf("RESPONSE_POLL_INTERVAL_SECONDS must be non-negative, got %v", cfg.ResponsePollInterval)
+	}
 	if cfg.WebhookTimeoutMinutes < 0 {
 		return fmt.Errorf("WEBHOOK_TIMEOUT_MINUTES must be non-negative, got %d", cfg.WebhookTimeoutMinutes)
 	}
@@ -253,6 +267,11 @@ func ValidateConfig(cfg *models.Config) error {
 	}
 	if cfg.WebhookReportResultWaitTimeout <= 0 {
 		return fmt.Errorf("WEBHOOK_REPORT_RESULT_WAIT_SECONDS must be greater than 0, got %v", cfg.WebhookReportResultWaitTimeout)
+	}
+	if cfg.ScheduleTime != "" {
+		if _, err := time.Parse("15:04", cfg.ScheduleTime); err != nil {
+			return fmt.Errorf("SCHEDULE_TIME must be in HH:MM format, got %q", cfg.ScheduleTime)
+		}
 	}
 	if cfg.HTTPReadHeaderTimeout <= 0 {
 		return fmt.Errorf("HTTP_READ_HEADER_TIMEOUT_SECONDS must be greater than 0, got %v", cfg.HTTPReadHeaderTimeout)
@@ -371,8 +390,8 @@ func parseKassaStructure(kassaStr string) (map[string][]string, error) {
 	structure := make(map[string][]string)
 
 	// Split by semicolon to get kassa groups
-	kassaGroups := strings.Split(kassaStr, ";")
-	for _, group := range kassaGroups {
+	kassaGroups := strings.SplitSeq(kassaStr, ";")
+	for group := range kassaGroups {
 		group = strings.TrimSpace(group)
 		if group == "" {
 			continue
@@ -444,6 +463,18 @@ func (envLoader) getEnvAsIntStrict(key string, defaultValue int) (int, error) {
 	return parsed, nil
 }
 
+func (envLoader) getEnvAsBoolStrict(key string, defaultValue bool) (bool, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean (true/false), got %q", key, value)
+	}
+	return parsed, nil
+}
+
 // FTPConfig represents FTP server configuration
 type FTPConfig struct {
 	FTPPort        int
@@ -485,7 +516,7 @@ func LoadFTPConfig() (*FTPConfig, error) {
 	config := &FTPConfig{
 		FTPPort:        ftpPort,
 		FTPUser:        ftpUser,
-		FTPPassword:    loader.getEnv("FTP_PASSWORD", "frontol123"),
+		FTPPassword:    loader.getEnv("FTP_PASSWORD", ""),
 		FTPRootPath:    ftpRootPath,
 		PublicHost:     loader.getEnv("PUBLICHOST", ""),
 		PassiveMinPort: passiveMinPort,

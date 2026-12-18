@@ -1,6 +1,10 @@
 # Makefile for Frontol ETL Docker deployment
 
-.PHONY: help build up down logs clean test dev prod
+.PHONY: help build up down logs clean test dev prod fmt-check vet vulncheck check-go-version test-integration-db ci lint build-check
+
+GOVULNCHECK_VERSION ?= v1.8.0
+GOLANGCI_LINT_VERSION ?= v2.14.0
+GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 # Default target
 help:
@@ -168,14 +172,14 @@ clear-requests:
 clear-db:
 	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
 	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
-	docker-compose run --rm webhook-server ./clear-db --confirm
+	docker-compose run --rm tools ./clear-db --confirm
 
 # Clear database using SQL script
 clear-db-sql:
 	@echo "⚠️  WARNING: This will delete all transaction data from the database!"
 	@read -p "Are you sure? Type 'yes' to confirm: " confirm && [ "$$confirm" = "yes" ] || exit 1
 	docker-compose exec -T webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME -f /app/scripts/clear-database.sql" || \
-	docker-compose run --rm webhook-server sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME < /app/scripts/clear-database.sql"
+	docker-compose run --rm tools sh -c "psql -h \$$DB_HOST -U \$$DB_USER -d \$$DB_NAME < /app/scripts/clear-database.sql"
 
 # Initialize database
 init-db:
@@ -209,12 +213,6 @@ restore-db:
 stats:
 	docker stats
 
-# Build and push to registry (requires REGISTRY variable)
-push:
-	docker-compose build
-	docker tag parcer_webhook-server $(REGISTRY)/frontol-etl:latest
-	docker push $(REGISTRY)/frontol-etl:latest
-
 # Run webhook server locally (for development)
 run-local:
 	go run ./cmd/webhook-server
@@ -229,7 +227,8 @@ fmt:
 
 # Run linter
 lint:
-	golangci-lint run
+	$(GOLANGCI_LINT) config verify
+	$(GOLANGCI_LINT) run
 
 # Run tests
 test-go:
@@ -278,7 +277,38 @@ check: fmt lint test-go
 	@echo "All checks passed!"
 
 # CI pipeline
-ci: fmt lint test-reliability test-race-critical
+# Check formatting without modifying files
+fmt-check:
+	@unformatted=$$(gofmt -l .) || exit 1; \
+	if [ -n "$$unformatted" ]; then echo "Unformatted files:"; echo "$$unformatted"; exit 1; fi
+
+# Compile and link every package and cmd/* binary
+build-check:
+	go build ./...
+
+# Vet regular and integration-tagged code
+vet:
+	go vet ./...
+	go vet -tags=integration ./...
+
+# Scan for known vulnerabilities in reachable code
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+# Dockerfile golang image must match go.mod toolchain
+check-go-version:
+	./scripts/check-go-version.sh
+
+# Integration tests against PostgreSQL from TEST_DB_* env (see docker-compose.test.yml).
+# Fails if any test was skipped, so a missing DB never passes silently.
+test-integration-db:
+	@status=0; \
+	go test -count=1 -v -tags=integration ./pkg/... ./tests/integration/... > integration-test.log 2>&1 || status=$$?; \
+	cat integration-test.log; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if grep -q -- '--- SKIP' integration-test.log; then echo "Integration tests were skipped:"; grep -- '--- SKIP' integration-test.log; exit 1; fi
+
+ci: fmt-check vet build-check check-go-version lint test-race vulncheck
 	@echo "CI pipeline completed!"
 
 # Build binaries locally

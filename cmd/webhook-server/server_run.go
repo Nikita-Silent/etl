@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/user/go-frontol-loader/pkg/auth"
+	"github.com/user/go-frontol-loader/pkg/models"
 	"github.com/user/go-frontol-loader/pkg/server"
 )
 
@@ -25,7 +26,6 @@ func (s *Server) Run() error {
 	mux.HandleFunc("/api/health", s.healthHandler)
 	mux.HandleFunc("/api/docs", s.docsHandler)
 	mux.HandleFunc("/api/openapi.yaml", s.openAPIHandler)
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 
 	handler := server.RequestIDMiddleware(mux)
 	handler = server.LoggingMiddleware(s.logger)(handler)
@@ -37,13 +37,19 @@ func (s *Server) Run() error {
 	}
 	addr := fmt.Sprintf(":%d", port)
 
+	if err := checkAuthConfig(s.config); err != nil {
+		s.logger.Error("Refusing to start without authorization",
+			"error", err.Error(),
+			"event", "auth_config_invalid",
+		)
+		return err
+	}
 	if s.config.WebhookBearerToken == "" {
-		s.logger.Warn("Bearer token not configured - authorization is DISABLED",
+		s.logger.Warn("Bearer token not configured - authorization is DISABLED (WEBHOOK_AUTH_DISABLED=true)",
 			"event", "auth_config_missing",
 		)
 	} else {
 		s.logger.Info("Bearer token configured - authorization is ENABLED",
-			"token_length", len(s.config.WebhookBearerToken),
 			"event", "auth_config_loaded",
 		)
 	}
@@ -82,6 +88,9 @@ func (s *Server) Run() error {
 				"event", "operation_recovery_completed",
 			)
 		}
+	}
+	if err := s.startScheduler(); err != nil {
+		return err
 	}
 	s.logger.Info("Available endpoints",
 		"endpoints", []string{
@@ -130,4 +139,13 @@ func (s *Server) Run() error {
 		}
 		return err
 	}
+}
+
+// checkAuthConfig не дает случайно запустить сервер без авторизации:
+// пустой WEBHOOK_BEARER_TOKEN допустим только при явном WEBHOOK_AUTH_DISABLED=true.
+func checkAuthConfig(cfg *models.Config) error {
+	if cfg.WebhookBearerToken == "" && !cfg.WebhookAuthDisabled {
+		return errors.New("WEBHOOK_BEARER_TOKEN is empty; set a token or WEBHOOK_AUTH_DISABLED=true to run without authorization")
+	}
+	return nil
 }

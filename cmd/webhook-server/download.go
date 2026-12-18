@@ -39,7 +39,7 @@ type downloadResult struct {
 func (s *Server) processDownloadRequest(ctx context.Context, log *logger.Logger, w http.ResponseWriter, sourceFolder string, date string) downloadResult {
 	result := downloadResult{StatusCode: http.StatusOK, Outcome: "exported"}
 	log.InfoContext(ctx, "Processing download operation",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"source_folder", sourceFolder,
 		"date", date,
 		"event", "download_processing_start",
@@ -116,7 +116,7 @@ func (s *Server) processDownloadRequest(ctx context.Context, log *logger.Logger,
 	result.SkippedIDsTruncated = stats.SkippedIDsTruncated
 
 	log.InfoContext(ctx, "Transactions written to file",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"written", stats.Written,
 		"skipped", stats.Skipped,
 		"skipped_id_samples", stats.SkippedIDSamples,
@@ -126,12 +126,12 @@ func (s *Server) processDownloadRequest(ctx context.Context, log *logger.Logger,
 	)
 
 	log.InfoContext(ctx, "TXT file sent successfully",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"rows", stats.Written,
 		"event", "txt_sent",
 	)
 	log.InfoContext(ctx, "Download export summary",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"source_folder", sourceFolder,
 		"date", date,
 		"rows_retrieved", result.RowsRetrieved,

@@ -47,7 +47,7 @@ docker compose -f docker-compose.test.yml down -v
 - `TEST_DB_NAME` - имя БД (по умолчанию: `kassa_db_test`)
 - `SKIP_INTEGRATION_TESTS` - пропустить тесты (по умолчанию: `true`)
 
-Если `TEST_DB_*` переменные не установлены, тесты попытаются использовать стандартные `DB_*` переменные.
+Переменные `DB_*` тесты не читают: тестовую БД задают только через `TEST_DB_*`.
 
 ## CI/CD
 
@@ -59,6 +59,6 @@ docker compose -f docker-compose.test.yml down -v
 - `loader_test.go` - тесты Loader с реальной БД
 - `test_helpers.go` - вспомогательные функции для тестов
 
-## Test Framework
+## Окружение
 
-Более подробный обзор окружения и testcontainers см. в `tests/integration/framework/README.md`.
+БД берётся только из `TEST_DB_*` (по умолчанию `localhost:5433`, см. `docker-compose.test.yml`).
