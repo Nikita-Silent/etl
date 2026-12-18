@@ -266,6 +266,7 @@ docker-compose logs webhook-server | grep "req_1234567890"
 - `error_breakdown`
 - `error_samples`
 - `files_recovered`
+- `files_empty` — ответы из одной шапки (день без продаж), дата закрыта; у такой папки в `kassa_details` статус `empty`
 - `kassa_details`
 
 ---

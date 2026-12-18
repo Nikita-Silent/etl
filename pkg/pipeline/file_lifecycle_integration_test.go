@@ -182,6 +182,16 @@ func TestIntegration_ReuploadKeepsMissingRows(t *testing.T) {
 	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger); stageForFileError(err) != "response_date_mismatch" {
 		t.Fatalf("load for another date: err = %v, want response_date_mismatch", err)
 	}
+
+	// Повтор из одной шапки — пустой день: загружается без ошибки и тоже ничего не удаляет.
+	content = []byte("#\n1\n7\n")
+	outcome, err = processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-01", logger)
+	if err != nil || !outcome.Empty {
+		t.Fatalf("header-only reupload: outcome = %+v, err = %v; want empty day", outcome, err)
+	}
+	if got := env.count(t, "tx_item_registration_1_11"); got != 2 {
+		t.Fatalf("item registrations after header-only reupload = %d, want 2", got)
+	}
 }
 
 // Те же id той же папки пришли за другую дату (например, после сброса БД кассы):

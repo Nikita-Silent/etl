@@ -38,6 +38,7 @@ type WebhookReport struct {
 	FilesProcessed     int                             `json:"files_processed"`
 	FilesSkipped       int                             `json:"files_skipped"`
 	FilesRecovered     int                             `json:"files_recovered,omitempty"`
+	FilesEmpty         int                             `json:"files_empty,omitempty"`
 	TransactionsLoaded int                             `json:"transactions_loaded"`
 	Errors             int                             `json:"errors"`
 	Success            bool                            `json:"success"`
@@ -108,6 +109,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Tri
 			report.FilesProcessed = result.FilesProcessed
 			report.FilesSkipped = result.FilesSkipped
 			report.FilesRecovered = result.FilesRecovered
+			report.FilesEmpty = result.FilesEmpty
 			report.TransactionsLoaded = result.TransactionsLoaded
 			report.Errors = result.Errors
 			report.ErrorMessage = result.ErrorMessage
@@ -130,6 +132,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Tri
 				"status", result.Status,
 				"files_processed", result.FilesProcessed,
 				"files_recovered", result.FilesRecovered,
+				"files_empty", result.FilesEmpty,
 				"transactions_loaded", result.TransactionsLoaded,
 				"errors", result.Errors,
 				"event", "etl_pipeline_completed",
@@ -273,6 +276,7 @@ func (s *Server) runETLPipeline(operationID, requestID, date string, trigger Tri
 				FilesProcessed:     report.FilesProcessed,
 				FilesSkipped:       report.FilesSkipped,
 				FilesRecovered:     report.FilesRecovered,
+				FilesEmpty:         report.FilesEmpty,
 				TransactionsLoaded: report.TransactionsLoaded,
 				Errors:             report.Errors,
 				ErrorMessage:       report.ErrorMessage,

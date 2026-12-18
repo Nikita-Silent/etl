@@ -373,17 +373,43 @@ func TestProcessFileKeepsRowsMissingFromReupload(t *testing.T) {
 	}
 }
 
-// Файл из одной шапки не подтверждает дату: не грузится и не финализируется.
-func TestProcessFileHeaderOnlyDoesNotConfirmDate(t *testing.T) {
+// Полный ответ из одной шапки — день без продаж: состояние сохраняется,
+// файл финализируется, дата закрывается.
+func TestProcessFileHeaderOnlyIsEmptyDay(t *testing.T) {
+	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	marks := 0
+	var saved *models.FileLoadState
+	loader := &mockFileLoader{
+		loadFileDataWithState: func(_ context.Context, state *models.FileLoadState, _ models.ParsedTransactions) error {
+			saved = state
+			return nil
+		},
+	}
+	outcome, err := processFile(context.Background(), serving([]byte("#\n1\n7\n"), &marks), loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger)
+	if err != nil || !outcome.Empty || outcome.LoadedTransactions != 0 {
+		t.Fatalf("outcome = %+v, err = %v; want empty day without error", outcome, err)
+	}
+	if saved == nil || saved.RequestedDate != "2024-12-01" || marks != 1 {
+		t.Fatalf("state = %v, marks = %d; want state saved and file finalized", saved, marks)
+	}
+	if !strings.Contains(logs.String(), `"event":"response_empty_day"`) {
+		t.Fatalf("response_empty_day not logged: %s", logs.String())
+	}
+}
+
+// Обрезанная шапка — не пустой день, а ошибка разбора.
+func TestProcessFileTruncatedHeaderIsNotEmptyDay(t *testing.T) {
 	folder := models.KassaFolder{KassaCode: "P13", FolderName: "P13", ResponsePath: "/response/P13"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	marks, loads := 0, 0
 	loader := &mockFileLoader{
 		loadFileDataWithState: func(context.Context, *models.FileLoadState, models.ParsedTransactions) error { loads++; return nil },
 	}
-	_, err := processFile(context.Background(), serving([]byte("#\n1\n7\n"), &marks), loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger)
-	if stageForFileError(err) != "response_no_rows" || loads != 0 || marks != 0 {
-		t.Fatalf("err = %v, loads = %d, marks = %d; want response_no_rows without load or finalize", err, loads, marks)
+	_, err := processFile(context.Background(), serving([]byte("#\n1\n"), &marks), loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", folder, "2024-12-01", logger)
+	if err == nil || loads != 0 || marks != 0 {
+		t.Fatalf("err = %v, loads = %d, marks = %d; want error without load or finalize", err, loads, marks)
 	}
 }
 

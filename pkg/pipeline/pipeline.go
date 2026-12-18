@@ -65,6 +65,7 @@ type KassaProcessingStats struct {
 	FilesProcessed   int    `json:"files_processed"`
 	FilesSkipped     int    `json:"files_skipped"`
 	FilesRecovered   int    `json:"files_recovered,omitempty"`
+	FilesEmpty       int    `json:"files_empty,omitempty"`
 	FilesFailed      int    `json:"files_failed,omitempty"`
 	DeletedRequests  int    `json:"deleted_requests,omitempty"`
 	DeletedResponses int    `json:"deleted_responses,omitempty"`
@@ -83,6 +84,7 @@ type PipelineResult struct {
 	FilesProcessed     int                    `json:"files_processed"`
 	FilesSkipped       int                    `json:"files_skipped"`
 	FilesRecovered     int                    `json:"files_recovered,omitempty"`
+	FilesEmpty         int                    `json:"files_empty,omitempty"` // ответы из одной шапки: день без продаж
 	TransactionsLoaded int                    `json:"transactions_loaded"`
 	Errors             int                    `json:"errors"`
 	Success            bool                   `json:"success"`
@@ -183,6 +185,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 	result.FilesProcessed = stats.FilesProcessed
 	result.FilesSkipped = stats.FilesSkipped
 	result.FilesRecovered = stats.FilesRecovered
+	result.FilesEmpty = stats.FilesEmpty
 	result.TransactionsLoaded = stats.TransactionsLoaded
 	issues.Merge(stats)
 	result.Errors = issues.Total()
@@ -210,6 +213,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		"files_processed", result.FilesProcessed,
 		"files_skipped", result.FilesSkipped,
 		"files_recovered", result.FilesRecovered,
+		"files_empty", result.FilesEmpty,
 		"transactions_loaded", result.TransactionsLoaded,
 		"errors", result.Errors,
 		"kassa_details", result.KassaDetails,
@@ -224,6 +228,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		"files_processed", result.FilesProcessed,
 		"files_skipped", result.FilesSkipped,
 		"files_recovered", result.FilesRecovered,
+		"files_empty", result.FilesEmpty,
 		"transactions_loaded", result.TransactionsLoaded,
 		"errors", result.Errors,
 		"kassa_count", len(result.KassaDetails),
@@ -245,6 +250,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 			"files_processed", detail.FilesProcessed,
 			"files_skipped", detail.FilesSkipped,
 			"files_recovered", detail.FilesRecovered,
+			"files_empty", detail.FilesEmpty,
 			"files_failed", detail.FilesFailed,
 			"deleted_requests", detail.DeletedRequests,
 			"deleted_responses", detail.DeletedResponses,
@@ -262,6 +268,7 @@ type ProcessingStats struct {
 	FilesProcessed     int
 	FilesSkipped       int
 	FilesRecovered     int
+	FilesEmpty         int
 	TransactionsLoaded int
 	Errors             int
 	ErrorBreakdown     map[string]int
@@ -287,6 +294,7 @@ type fileProcessOutcome struct {
 	LoadedTransactions int
 	TransactionDetails []models.TableCount
 	Recovered          bool
+	Empty              bool
 }
 
 type stagedFileError struct {
@@ -364,6 +372,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 			stats.FilesProcessed += folderStats.Detail.FilesProcessed
 			stats.FilesSkipped += folderStats.Detail.FilesSkipped
 			stats.FilesRecovered += folderStats.Detail.FilesRecovered
+			stats.FilesEmpty += folderStats.Detail.FilesEmpty
 			for _, count := range folderStats.TransactionDetails {
 				stats.TransactionsLoaded += count
 			}
@@ -533,6 +542,9 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		if outcome.Recovered {
 			result.Detail.FilesRecovered++
 		}
+		if outcome.Empty {
+			result.Detail.FilesEmpty++
+		}
 		for _, detail := range outcome.TransactionDetails {
 			result.TransactionDetails[detail.TableName] += detail.Count
 		}
@@ -545,7 +557,9 @@ func processFolderLoad(ctx context.Context, ftpClient ftp.FTPClient, loader file
 		)
 	}
 
-	if len(result.ErrorBreakdown) == 0 {
+	if len(result.ErrorBreakdown) == 0 && result.Detail.FilesProcessed > 0 && result.Detail.FilesEmpty == result.Detail.FilesProcessed {
+		result.Detail.Status = "empty"
+	} else if len(result.ErrorBreakdown) == 0 {
 		result.Detail.Status = "loaded"
 	} else if result.Detail.FilesProcessed > 0 {
 		result.Detail.Status = "partial"
@@ -747,10 +761,16 @@ func processFile(ctx context.Context, ftpClient ftp.FTPClient, loader fileLoader
 		"transaction_count", transactionCount,
 		"event", "transactions_found",
 	)
-	// Одна шапка не подтверждает, что касса выгрузила запрошенную дату целиком:
-	// дату не закрываем, повтор запросит её снова.
+	// Одна шапка — день без продаж (решение владельца). Передача уже подтверждена
+	// FTP, размер сверен, чужих дат нет: файл грузится как пустой и закрывает дату.
 	if transactionCount == 0 {
-		return outcome, newStagedFileError("response_no_rows", errors.New("response has only a header, no rows confirm the requested date"))
+		outcome.Empty = true
+		logger.InfoContext(ctx, "Response has only a header, the date is closed as a day without sales",
+			"file", filename,
+			"source_folder", sourceFolder,
+			"requested_date", requestedDate,
+			"event", "response_empty_day",
+		)
 	}
 
 	// Манифест в состоянии копит все id, когда-либо загруженные этим файлом:
