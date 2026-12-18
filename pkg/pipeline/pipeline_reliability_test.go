@@ -291,7 +291,7 @@ func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
 				SourceFolder:  "P13/P13",
 				ContentHash:   hex.EncodeToString(oldHash[:]),
 				TransactionManifest: map[string][]int64{
-					"tx_document_open_42": {733685},
+					"tx_document_open_42": {2},
 				},
 			}, nil
 		},
@@ -313,7 +313,7 @@ func TestProcessFileReconcilesCorrectedReupload(t *testing.T) {
 	if gotSourceFolder != "P13/P13" {
 		t.Fatalf("source folder = %q, want %q", gotSourceFolder, "P13/P13")
 	}
-	if len(gotManifest["tx_document_open_42"]) != 1 || gotManifest["tx_document_open_42"][0] != 733685 {
+	if len(gotManifest["tx_document_open_42"]) != 1 || gotManifest["tx_document_open_42"][0] != 2 {
 		t.Fatalf("stale manifest = %+v, want previous record manifest", gotManifest)
 	}
 }

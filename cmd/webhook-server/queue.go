@@ -412,7 +412,6 @@ func (s *Server) Stop() {
 		if s.opStore != nil {
 			s.opStore.Close()
 		}
-		_ = s.logger.Close()
 
 		remainingQueueSize := s.queueManager.GetTotalSize()
 		if remainingQueueSize > 0 {

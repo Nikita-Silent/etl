@@ -72,7 +72,7 @@ PUBLICHOST=ftp.example.com  # или внешний IP
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123  # изменить для production
+FTP_PASSWORD=ftp_password_change_me  # обязателен, дефолта нет
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```
@@ -117,15 +117,6 @@ KASSA_STRUCTURE=P13:P13;N22:N22_Inter,N22_FURN;SH54:SH54
 | `LOG_LEVEL` | ❌ Нет | `info` | Уровень логирования |
 | `LOG_FORMAT` | ❌ Нет | `json` | Формат логов (`json`, `text`, `console`) |
 | `LOG_BACKEND` | ❌ Нет | `zerolog` | Бэкенд логирования (`zerolog`, `slog`) |
-| `LOG_SINK` | ❌ Нет | `stdout` | Куда писать логи (`stdout`, `loki`, `both`) |
-| `LOKI_URL` | ❌ Нет | - | HTTP endpoint Loki push API (`/loki/api/v1/push`) |
-| `LOKI_TENANT_ID` | ❌ Нет | - | Значение заголовка `X-Scope-OrgID` для multi-tenant Loki |
-| `LOKI_USERNAME` | ❌ Нет | - | Username для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_PASSWORD` | ❌ Нет | - | Password для HTTP Basic Auth при прямой отправке логов в Loki |
-| `LOKI_BATCH_WAIT_MS` | ❌ Нет | `1000` | Максимальное время накопления log batch перед отправкой |
-| `LOKI_BATCH_SIZE` | ❌ Нет | `100` | Максимум log entries в одном push batch |
-| `LOKI_TIMEOUT_SECONDS` | ❌ Нет | `5` | HTTP timeout отправки batch в Loki |
-| `LOKI_LABELS` | ❌ Нет | `service=frontol-etl` | Статические labels в формате `key=value,key2=value2` |
 
 **Допустимые значения `LOG_LEVEL`:**
 - `debug` - Детальная информация для отладки
@@ -186,7 +177,6 @@ TZ=Europe/Moscow
 - Numeric-параметры (`DB_PORT`, `FTP_PORT`, `FTP_POOL_SIZE`, `BATCH_SIZE`, `MAX_RETRIES`, `WORKER_POOL_SIZE`, `SERVER_PORT`, `WEBHOOK_TIMEOUT_MINUTES`, `SHUTDOWN_TIMEOUT_SECONDS`, `PASV_*`) валидируются fail-fast.
 - `SCHEDULE_TIME` должен быть в формате `HH:MM`, иначе ошибка startup.
 - Runtime timeout-параметры (`DB_CONNECT_TIMEOUT_SECONDS`, `FTP_CONNECT_TIMEOUT_SECONDS`, `PIPELINE_LOAD_TIMEOUT_MINUTES`, `CLI_RUN_TIMEOUT_MINUTES`, `WEBHOOK_REPORT_HTTP_TIMEOUT_SECONDS`, `WEBHOOK_REPORT_RESULT_WAIT_SECONDS`, `HTTP_*_TIMEOUT_SECONDS`, `SHUTDOWN_TIMEOUT_SECONDS`) должны быть больше 0.
-- Для Loki/Grafana используйте `LOG_FORMAT=json` и `LOG_BACKEND=zerolog`.
 
 ## Timeout Map
 
@@ -202,12 +192,9 @@ TZ=Europe/Moscow
 - `HTTP_READ_HEADER_TIMEOUT_SECONDS`, `HTTP_READ_TIMEOUT_SECONDS`, `HTTP_WRITE_TIMEOUT_SECONDS`, `HTTP_IDLE_TIMEOUT_SECONDS` - таймауты встроенного `http.Server`.
 - `SHUTDOWN_TIMEOUT_SECONDS` - лимит graceful shutdown для `webhook-server`.
 
-## Loki/Grafana Logging
+## Логи
 
-После reliability/logging refactor приложение пишет Loki-friendly structured events в JSON при `LOG_FORMAT=json`.
-
-Прямая отправка в Loki включается через `LOG_SINK=loki` или `LOG_SINK=both`.
-Без этой настройки поведение остается прежним: логи идут только в `stdout`.
+Логи пишутся только в `stdout` (смотреть через `docker logs`). При `LOG_FORMAT=json` каждая строка — JSON-событие.
 
 Ключевые типы событий:
 
@@ -219,7 +206,7 @@ TZ=Europe/Moscow
 - `etl_kassa_summary`
 - `auth_missing`, `auth_invalid_format`, `auth_invalid_token`
 
-Полезные общие поля для Loki/Grafana:
+Полезные общие поля для фильтрации:
 
 - `event`
 - `log_kind`
@@ -258,7 +245,7 @@ PUBLICHOST=localhost
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -355,7 +342,7 @@ PUBLICHOST=localhost
 FTP_HOST=localhost
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 
@@ -385,7 +372,7 @@ WEBHOOK_BEARER_TOKEN=
 ```bash
 # ❌ НЕ ИСПОЛЬЗУЙТЕ в production:
 DB_PASSWORD=password
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 
 # ✅ Используйте сложные пароли:
 DB_PASSWORD=Xy9$m2Kp3L#n

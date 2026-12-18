@@ -459,7 +459,7 @@ DB_SSLMODE=disable  # или require для production
 FTP_HOST=ftp-server
 FTP_PORT=21
 FTP_USER=frontol
-FTP_PASSWORD=frontol123
+FTP_PASSWORD=ftp_password_change_me
 FTP_REQUEST_DIR=/request
 FTP_RESPONSE_DIR=/response
 ```

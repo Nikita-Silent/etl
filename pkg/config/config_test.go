@@ -605,3 +605,11 @@ func TestLoadConfig_WebhookAuthDisabled(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadFTPConfigRequiresPassword(t *testing.T) {
+	t.Chdir(t.TempDir()) // без .env из рабочей копии
+	t.Setenv("FTP_PASSWORD", "")
+	if _, err := LoadFTPConfig(); err == nil || !strings.Contains(err.Error(), "FTP_PASSWORD") {
+		t.Fatalf("LoadFTPConfig() err = %v, want FTP_PASSWORD is required", err)
+	}
+}

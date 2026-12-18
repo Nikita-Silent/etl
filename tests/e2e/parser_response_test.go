@@ -25,24 +25,24 @@ func TestE2E_ParseResponseFile(t *testing.T) {
 	if header.DBID != "1" {
 		t.Fatalf("ParseFile() header.DBID = %q, want %q", header.DBID, "1")
 	}
-	if header.ReportNum != "24335" {
-		t.Fatalf("ParseFile() header.ReportNum = %q, want %q", header.ReportNum, "24335")
+	if header.ReportNum != "100" {
+		t.Fatalf("ParseFile() header.ReportNum = %q, want %q", header.ReportNum, "100")
 	}
 	if len(transactions) == 0 {
 		t.Fatalf("ParseFile() returned no transactions")
 	}
 
-	if total := transactions.Count(); total != 1346 {
-		t.Fatalf("ParseFile() total transactions = %d, want %d", total, 1346)
+	if total := transactions.Count(); total != 25 {
+		t.Fatalf("ParseFile() total transactions = %d, want %d", total, 25)
 	}
 
 	expectedCounts := map[string]int{
-		"tx_shift_open_doc_64":       3,
-		"tx_document_open_42":        82,
-		"tx_bill_registration_21_23": 2,
-		"tx_document_close_gp_49":    82,
-		"tx_cash_in_50":              2,
-		"tx_item_registration_1_11":  144,
+		"tx_shift_open_doc_64":       1,
+		"tx_document_open_42":        2,
+		"tx_bill_registration_21_23": 1,
+		"tx_document_close_gp_49":    1,
+		"tx_cash_in_50":              1,
+		"tx_item_registration_1_11":  2,
 	}
 
 	for table, want := range expectedCounts {

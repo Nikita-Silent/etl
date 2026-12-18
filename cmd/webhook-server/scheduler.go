@@ -122,7 +122,7 @@ func (s *Server) enqueueScheduledLoad(ctx context.Context, date string) {
 	}
 	if err := s.enqueueLoad(ctx, item); err != nil {
 		log.ErrorContext(ctx, "Failed to enqueue scheduled load",
-			"log_kind", "loki_operational",
+			"log_kind", "operational",
 			"date", date,
 			"error", err.Error(),
 			"event", "scheduler_enqueue_error",
@@ -130,7 +130,7 @@ func (s *Server) enqueueScheduledLoad(ctx context.Context, date string) {
 		return
 	}
 	log.InfoContext(ctx, "Scheduled load added to operation queue",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"event", "scheduler_load_enqueued",
 	)

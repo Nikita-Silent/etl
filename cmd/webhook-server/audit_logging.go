@@ -36,7 +36,7 @@ func newRequestAudit(requestID string, operationID string, endpoint string, oper
 
 func (a requestAudit) baseFields() []any {
 	return []any{
-		"log_kind", "loki_audit",
+		"log_kind", "audit",
 		"request_id", a.RequestID,
 		"operation_id", a.OperationID,
 		"endpoint", a.Endpoint,

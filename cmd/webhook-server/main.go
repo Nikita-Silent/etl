@@ -169,7 +169,7 @@ func (s *Server) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Request added to operation queue",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"operation_type", OperationTypeLoad,
 		"date", date,
 		"queue_size_for_operation", s.queueManager.GetQueueSize(OperationTypeLoad),
@@ -236,7 +236,7 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Download request received",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"source_folder", sourceFolder,
 		"date", date,
 		"event", "download_request",
@@ -282,7 +282,7 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.InfoContext(ctx, "Starting synchronous download request",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"operation_id", operationID,
 		"date", date,
 		"source_folder", sourceFolder,
@@ -339,7 +339,6 @@ func main() {
 		Output:  os.Stdout,
 		Backend: os.Getenv("LOG_BACKEND"),
 	})
-	defer func() { _ = defaultLogger.Close() }()
 	slog.SetDefault(defaultLogger.Logger)
 
 	// Загружаем конфигурацию

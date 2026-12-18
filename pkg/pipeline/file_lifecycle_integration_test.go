@@ -111,16 +111,16 @@ func TestIntegration_RecoversCommitBeforeFTPFinalize(t *testing.T) {
 	markCalls := 0
 	ftp := ftpServing(&content, &markErr, &markCalls)
 
-	_, err := processFile(context.Background(), ftp, env.loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", env.folder, "2025-12-28", logger)
+	_, err := processFile(context.Background(), ftp, env.loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", env.folder, "2024-12-01", logger)
 	if stageForFileError(err) != "file_finalize_error" {
 		t.Fatalf("first run err = %v, want file_finalize_error", err)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 144 {
-		t.Fatalf("rows after first run = %d, want 144 (committed before FTP failure)", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 2 {
+		t.Fatalf("rows after first run = %d, want 2 (committed before FTP failure)", got)
 	}
 
 	markErr = nil
-	outcome, err := processFile(context.Background(), ftp, env.loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", env.folder, "2025-12-28", logger)
+	outcome, err := processFile(context.Background(), ftp, env.loader, &models.Config{LocalDir: t.TempDir()}, "response.txt", env.folder, "2024-12-01", logger)
 	if err != nil {
 		t.Fatalf("recovery run: %v", err)
 	}
@@ -130,8 +130,8 @@ func TestIntegration_RecoversCommitBeforeFTPFinalize(t *testing.T) {
 	if markCalls != 2 {
 		t.Fatalf("mark calls = %d, want 2", markCalls)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 144 {
-		t.Fatalf("rows after recovery = %d, want 144", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 2 {
+		t.Fatalf("rows after recovery = %d, want 2", got)
 	}
 }
 
@@ -147,50 +147,50 @@ func TestIntegration_ReconcilesCorrectedReupload(t *testing.T) {
 	ftp := ftpServing(&content, &markErr, &markCalls)
 	cfg := &models.Config{LocalDir: t.TempDir()}
 
-	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2025-12-28", logger); err != nil {
+	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-01", logger); err != nil {
 		t.Fatalf("initial load: %v", err)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 144 {
-		t.Fatalf("initial rows = %d, want 144", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 2 {
+		t.Fatalf("initial rows = %d, want 2", got)
 	}
 
-	// Исправленная выгрузка: без одной регистрации товара (733691) и одного открытия документа (733685).
+	// Исправленная выгрузка: без одной регистрации товара (id 6) и одного открытия документа (id 2).
 	var corrected []string
 	for _, line := range strings.Split(string(original), "\n") {
-		if strings.HasPrefix(line, "733691;") || strings.HasPrefix(line, "733685;") {
+		if strings.HasPrefix(line, "6;") || strings.HasPrefix(line, "2;") {
 			continue
 		}
 		corrected = append(corrected, line)
 	}
 	content = []byte(strings.Join(corrected, "\n"))
 
-	outcome, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2025-12-28", logger)
+	outcome, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-01", logger)
 	if err != nil {
 		t.Fatalf("corrected reupload: %v", err)
 	}
-	if outcome.Recovered || outcome.LoadedTransactions != 1344 {
-		t.Fatalf("reupload outcome = %+v, want fresh load of 1344 rows", outcome)
+	if outcome.Recovered || outcome.LoadedTransactions != 23 {
+		t.Fatalf("reupload outcome = %+v, want fresh load of 23 rows", outcome)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 143 {
-		t.Fatalf("item registrations after reupload = %d, want 143", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 1 {
+		t.Fatalf("item registrations after reupload = %d, want 1", got)
 	}
-	if got := env.count(t, "tx_document_open_42"); got != 81 {
-		t.Fatalf("document opens after reupload = %d, want 81", got)
+	if got := env.count(t, "tx_document_open_42"); got != 1 {
+		t.Fatalf("document opens after reupload = %d, want 1", got)
 	}
 	var stale int
 	if err := env.pool.QueryRow(context.Background(),
-		"SELECT COUNT(*) FROM tx_item_registration_1_11 WHERE source_folder = $1 AND transaction_id_unique = 733691", env.source).Scan(&stale); err != nil {
+		"SELECT COUNT(*) FROM tx_item_registration_1_11 WHERE source_folder = $1 AND transaction_id_unique = 6", env.source).Scan(&stale); err != nil {
 		t.Fatalf("query stale row: %v", err)
 	}
 	if stale != 0 {
-		t.Fatal("stale row 733691 must be deleted after corrected reupload")
+		t.Fatal("stale row 6 must be deleted after corrected reupload")
 	}
 
 	// Другая дата не трогает данные первой.
-	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2025-12-29", logger); err != nil {
+	if _, err := processFile(context.Background(), ftp, env.loader, cfg, "response.txt", env.folder, "2024-12-02", logger); err != nil {
 		t.Fatalf("load for another date: %v", err)
 	}
-	if got := env.count(t, "tx_item_registration_1_11"); got != 143 {
-		t.Fatalf("rows after loading another date = %d, want 143", got)
+	if got := env.count(t, "tx_item_registration_1_11"); got != 1 {
+		t.Fatalf("rows after loading another date = %d, want 1", got)
 	}
 }

@@ -46,7 +46,7 @@ func TestLoaderWithDatabase(t *testing.T) {
 	loader := repository.NewLoader(pool)
 	ctx := context.Background()
 
-	// Реальная выгрузка Frontol: разбор и загрузка всех типов транзакций в PostgreSQL.
+	// Обезличенный пример выгрузки Frontol: разбор и загрузка всех типов транзакций в PostgreSQL.
 	sourceFolder := fmt.Sprintf("IT/%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		for _, table := range models.ClearableTables() {
@@ -75,8 +75,8 @@ func TestLoaderWithDatabase(t *testing.T) {
 		}
 		total += count
 	}
-	if total != 1346 {
-		t.Fatalf("loaded rows = %d, want 1346", total)
+	if total != 25 {
+		t.Fatalf("loaded rows = %d, want 25", total)
 	}
 
 	// Повторная загрузка идемпотентна (upsert по transaction_id_unique, source_folder).

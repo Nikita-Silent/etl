@@ -516,7 +516,7 @@ func LoadFTPConfig() (*FTPConfig, error) {
 	config := &FTPConfig{
 		FTPPort:        ftpPort,
 		FTPUser:        ftpUser,
-		FTPPassword:    loader.getEnv("FTP_PASSWORD", "frontol123"),
+		FTPPassword:    loader.getEnv("FTP_PASSWORD", ""),
 		FTPRootPath:    ftpRootPath,
 		PublicHost:     loader.getEnv("PUBLICHOST", ""),
 		PassiveMinPort: passiveMinPort,

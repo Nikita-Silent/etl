@@ -418,7 +418,7 @@ ftp-server:
   image: fauria/vsftpd
   environment:
     - FTP_USER=frontol
-    - FTP_PASS=frontol123
+    - FTP_PASS=${FTP_PASSWORD}
     - PASV_ADDRESS=127.0.0.1
     - PASV_MIN_PORT=21100
     - PASV_MAX_PORT=21110

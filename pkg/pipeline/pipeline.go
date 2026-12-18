@@ -104,7 +104,7 @@ func Run(ctx context.Context, logger *slog.Logger, cfg *models.Config, date stri
 	defer finalizeResult(result)
 
 	logger.InfoContext(ctx, "Starting ETL pipeline",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"kassa_count", len(cfg.KassaStructure),
 		"ftp_pool_size", cfg.FTPPoolSize,
@@ -205,7 +205,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 		message = "ETL pipeline completed with recoverable errors"
 	}
 	logMethod(ctx, message,
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"status", result.Status,
 		"files_processed", result.FilesProcessed,
@@ -218,7 +218,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 	)
 	durationMs := time.Since(result.StartTime).Milliseconds()
 	logger.InfoContext(ctx, "ETL run summary",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"date", date,
 		"status", result.Status,
 		"duration_ms", durationMs,
@@ -235,7 +235,7 @@ func runWithClients(ctx context.Context, logger *slog.Logger, cfg *models.Config
 			continue
 		}
 		logger.InfoContext(ctx, "ETL kassa summary",
-			"log_kind", "loki_operational",
+			"log_kind", "operational",
 			"date", date,
 			"kassa_code", detail.KassaCode,
 			"folder_name", detail.FolderName,
@@ -406,7 +406,7 @@ func processFilesFromFTP(ctx context.Context, ftpClient ftp.FTPClient, loader fi
 
 	// Выводим финальную статистику
 	logger.InfoContext(ctx, "Processing statistics",
-		"log_kind", "loki_operational",
+		"log_kind", "operational",
 		"files_processed", stats.FilesProcessed,
 		"files_skipped", stats.FilesSkipped,
 		"files_recovered", stats.FilesRecovered,
